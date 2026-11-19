@@ -5,9 +5,10 @@
  *   2. 每队每轮最多打 5 战，即"出战一次消耗 1 弹药"，上限 5
  *   3. 三倍模式: 只放大油耗和掉落, 不改变战斗场次、也不改弹药消耗（仍 1/战）
  *   4. 油点返还"上一个战斗节点的出战队伍"的一半油, 且向下取整
- *   5. 弹药点**扣**"该点前一个战斗节点的出战队伍"1 发弹药（游戏面板原文是红字「弹药-1」）:
- *      扣掉的就是上面第 2 条里的作战次数 —— 那一队少打一次。于是过完弹药点之后，
- *      该队的剩余次数 = 5 − 已打 − 1；同一场战斗后面跟了多个弹药点就各扣 1。
+ *   5. 弹药点**扣**"该点前一个战斗节点的出战队伍" N 发弹药（游戏面板原文是红字「弹药-1」，
+ *      新图出现「弹药-2」；N 写在 effect.n 里，缺省 1）:
+ *      扣掉的就是上面第 2 条里的作战次数 —— 那一队少打 N 次。于是过完弹药点之后，
+ *      该队的剩余次数 = 5 − 已打 − N；同一场战斗后面跟了多个弹药点就各扣各的 N。
  *      它不改变油耗公式、也不影响返油。上限判定只发生在"要打这一场"的时候，
  *      所以路线末尾紧跟的弹药点不会把已经合法的路线误报成超限。
  *
@@ -46,19 +47,49 @@
     return { oil: oil, count: ids.length, missing: missing };
   }
 
+  /** 把 ammoPoints 按"第几场战斗之后"分组：每场之后跟的弹药点各要扣多少发。
+   *  返回 plan[i] = [{ node, amount }]（第 i 场战斗之后的弹药点列表）。
+   *  兜底：调用方手搓的 analysis 只给了 ammoAfter 数值、没有 ammoPoints 时，
+   *  按数值补一条匿名记录 —— 扣弹总量始终跟 ammoAfter 一致。 */
+  function ammoTollPlan(analysis, battles) {
+    var plan = [];
+    (analysis.ammoPoints || []).forEach(function (ap) {
+      var idx = (ap.afterBattle || 0) - 1;
+      if (idx < 0 || idx >= battles.length) return;
+      var n = Math.floor(Number(ap.n));
+      if (!isFinite(n) || n < 1) n = 1;          // 没带 n 的旧 analysis 按 1 发
+      plan[idx] = plan[idx] || [];
+      plan[idx].push({ node: ap.node || null, amount: n });
+    });
+    var after = analysis.ammoAfter || [];
+    for (var i = 0; i < battles.length; i++) {
+      var sum = 0;
+      (plan[i] || []).forEach(function (x) { sum += x.amount; });
+      var rest = Math.floor(Number(after[i]));
+      if (isFinite(rest) && rest > sum) {
+        plan[i] = plan[i] || [];
+        plan[i].push({ node: null, amount: rest - sum });
+      }
+    }
+    return plan;
+  }
+
   /**
    * 沿路线顺序核对两队弹药（弹药台账）。
-   * 每场战斗消耗 1 发；每经过一个弹药点再扣 1 发，扣在"该点前面那个战斗节点的出战队伍"
-   * 头上（= 那一队少一次作战次数）。上限判定只在"要打这一场"时做：
-   * 该队已用满 5 发还想再打，就是违规；这样路线末尾紧跟的弹药点不会误报。
-   * ammoAfter[i] 由 app/graph.js analyzeRoute() 给出，= 第 i 场战斗后面跟的弹药点个数。
-   * 计数封顶在 AMMO_CAP：弹药只有 5 发，扣到 5 之后这一发无处可扣（照样记进 tolls）。
-   * 返回 { ok, reason, ammo, tolls }；不合法时 ammo 仍是走完全程的计数，便于界面照常显示。
+   * 每场战斗消耗 1 发；每经过一个弹药点再扣它的 N 发（effect.n，缺省 1），扣在
+   * "该点前面那个战斗节点的出战队伍"头上（= 那一队少 N 次作战次数）。上限判定只在
+   * "要打这一场"时做：该队已用满 5 发还想再打，就是违规；这样路线末尾紧跟的弹药点不会误报。
+   * ammoAfter[i] / ammoPoints[i].n 由 app/graph.js analyzeRoute() 给出。
+   * 计数封顶在 AMMO_CAP：弹药只有 5 发，扣到 5 之后这一发无处可扣（照样记进 tolls，
+   * appliedAmount < amount 就是没扣完）。tolls 里一条记录对应一个弹药点。
+   * 返回 { ok, reason, ammo, tolls }；tolls[i] = { node, afterBattle, battle, team,
+   * amount, appliedAmount, applied, ammoAfter }。
+   * 不合法时 ammo 仍是走完全程的计数，便于界面照常显示。
    */
   function ammoLedger(analysis, assign) {
     var used = [0, 0], tolls = [], violation = null;
-    var after = analysis.ammoAfter || [];
     var battles = analysis.battles || [];
+    var plan = ammoTollPlan(analysis, battles);
     for (var i = 0; i < battles.length; i++) {
       var t = assign[i];
       if (used[t] >= AMMO_CAP && !violation) {
@@ -66,12 +97,13 @@
           used[t] + ' 发（每队每轮上限 ' + AMMO_CAP + ' 发），这一战接不上';
       }
       if (used[t] < AMMO_CAP) used[t] += AMMO_PER_BATTLE;
-      for (var r = 0; r < (after[i] || 0); r++) {
-        var room = used[t] < AMMO_CAP;
-        if (room) used[t] += AMMO_PER_BATTLE;
+      var group = plan[i] || [];
+      for (var g = 0; g < group.length; g++) {
+        var need = group[g].amount, done = 0;
+        while (done < need && used[t] < AMMO_CAP) { used[t] += AMMO_PER_BATTLE; done++; }
         tolls.push({
-          afterBattle: i + 1, battle: battles[i], team: t,
-          applied: room, ammoAfter: used[t]
+          node: group[g].node, afterBattle: i + 1, battle: battles[i], team: t,
+          amount: need, appliedAmount: done, applied: done === need, ammoAfter: used[t]
         });
       }
     }
@@ -116,7 +148,7 @@
     };
   }
 
-  /** 检查一个分配方案是否合法（弹药按沿途台账判，经过弹药点要扣一发） */
+  /** 检查一个分配方案是否合法（弹药按沿途台账判，经过弹药点要扣它的 N 发） */
   function checkAssignment(analysis, formation, assign) {
     var strong = (formation && formation.strongTeam) || 0;
     for (var i = 0; i < analysis.battles.length; i++) {
@@ -133,23 +165,25 @@
    */
   function autoAssign(analysis, formation, shipMap, mode) {
     var n = analysis.battles.length;
-    // 弹药点要扣一发，所以总消耗 = 战斗数 ＋ 弹药点数，两队合计只有 CAP*2 发。
+    // 弹药点要扣 N 发，所以总消耗 = 战斗数 ＋ 弹药点扣弹总数，两队合计只有 CAP*2 发。
     // 这两条只是必要条件（用来快速给出理由），真正的判定交给下面的穷举 + 台账。
     var after = analysis.ammoAfter || [];
-    var tollTotal = after.reduce(function (s, v) { return s + (v || 0); }, 0);
+    var tollTotal = after.reduce(function (s, v) { return s + (Number(v) || 0); }, 0);
     if (n + tollTotal > AMMO_CAP * 2) {
       return { ok: false, reason: '本路线 ' + n + ' 场战斗' +
-        (tollTotal ? ' ＋ ' + tollTotal + ' 个弹药点扣弹' : '') + ' = ' + (n + tollTotal) +
+        (tollTotal ? ' ＋ ' + tollTotal + ' 发弹药点扣弹' : '') + ' = ' + (n + tollTotal) +
         ' 发，超过两队弹药上限合计 ' + (AMMO_CAP * 2) + ' 发，无法走通' };
     }
-    // 强队必须打满所有 boss；紧跟 boss 后面的弹药点也只能扣在强队头上
+    // 强队必须打满所有 boss；紧跟 boss 后面的弹药点也只能扣在强队头上（按 N 累计）
     var bossCount = analysis.battles.filter(function (id) { return analysis.bossSet[id]; }).length;
-    var bossTolls = (analysis.ammoPoints || []).filter(function (ap) {
-      return ap.basisNode && analysis.bossSet[ap.basisNode];
-    }).length;
+    var bossTolls = (analysis.ammoPoints || []).reduce(function (s, ap) {
+      if (!ap.basisNode || !analysis.bossSet[ap.basisNode]) return s;
+      var bn = Math.floor(Number(ap.n));
+      return s + ((isFinite(bn) && bn >= 1) ? bn : 1);
+    }, 0);
     if (bossCount + bossTolls > AMMO_CAP) {
       return { ok: false, reason: '本路线有 ' + bossCount + ' 个 boss 点' +
-        (bossTolls ? ' ＋ ' + bossTolls + ' 个紧跟 boss 的弹药点' : '') + ' 共 ' + (bossCount + bossTolls) +
+        (bossTolls ? ' ＋ ' + bossTolls + ' 发紧跟 boss 的弹药点扣弹' : '') + ' 共 ' + (bossCount + bossTolls) +
         ' 发，强队弹药上限只有 ' + AMMO_CAP + ' 发，无法全部由强队打' };
     }
 

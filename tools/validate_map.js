@@ -10,7 +10,10 @@
  *         否则报"没有出边但不是 boss"的警告；反过来 terminal: true 也必须真的没有出边、
  *         且类型只能是 battle / supply（写错会报错，不是警告）
  *   5. 同一节点的多条分支条件不应完全相同
- * 输出: 每条 start->终点 的路线, 含战斗数、油点位置、条件链
+ *   6. 补给点 effect 合法: kind 只能是 fuel / ammo / heal；弹药点的弹量写 effect.n
+ *      （≥1 的整数，缺省 1），旧写法 effect.delta: -1 仍兼容但不再推荐；
+ *      effect 只允许出现在补给点上
+ * 输出: 每条 start->终点 的路线, 含战斗数、油点位置、弹药点弹量、条件链
  */
 
 const fs = require('fs');
@@ -98,6 +101,41 @@ for (const [id, n] of Object.entries(N)) {
     n.bosses.map(b => `${b.type}×${b.count || 1}(${b.armor})`).join(' + '));
 }
 
+console.log('--- 7. 补给点 effect（含弹药点弹量）---');
+const SUPPLY_KINDS = new Set(['fuel', 'ammo', 'heal']);
+const ammoList = [];
+for (const [id, n] of Object.entries(N)) {
+  if (n.type !== 'supply') {
+    if (n.effect) warn(`${id} (${n.type}) 不是补给点却写了 effect`);
+    continue;
+  }
+  const e = n.effect;
+  if (!e) continue;                     // 不写 effect 的补给点按 fuel 处理（老数据兼容）
+  const kind = e.kind || 'fuel';
+  if (!SUPPLY_KINDS.has(kind)) warn(`${id} 的 effect.kind=${kind} 不是已知的 fuel / ammo / heal`);
+  if (kind === 'ammo') {
+    // 「弹药-N」: 弹量写在 effect.n（≥1 的整数），缺省 1；老数据写 effect.delta: -1 等价于 n: 1
+    if (e.n !== undefined && (typeof e.n !== 'number' || !Number.isInteger(e.n) || e.n < 1)) {
+      err(`${id} 的 effect.n 必须是 ≥1 的整数（弹药扣几发），当前 ${JSON.stringify(e.n)}`);
+    }
+    if (e.delta !== undefined && (typeof e.delta !== 'number' || !Number.isInteger(e.delta) || e.delta > -1)) {
+      err(`${id} 的 effect.delta 必须是 ≤-1 的整数（旧写法，等价于 n: 1），当前 ${JSON.stringify(e.delta)}`);
+    }
+    if (e.n !== undefined && e.delta !== undefined && e.n !== -e.delta) {
+      err(`${id} 的 effect.n=${e.n} 与旧写法 effect.delta=${e.delta} 对不上，只写一个`);
+    }
+    if (e.n === undefined && e.delta === undefined) {
+      // 老图都写了 delta:-1；只写 raw 时弹量没法从数据确定，用警告让人显式写出来
+      warn(`${id} 是弹药点但没写 effect.n（当前按 1 发算）；面板若是「弹药-2」请写 n: 2`);
+    }
+    ammoList.push(`${id}（弹药-${graph.ammoCount(n)}）`);
+  } else if (e.n !== undefined) {
+    err(`${id} 只有弹药点能带 effect.n（当前 kind=${kind}）`);
+  }
+}
+if (ammoList.length) console.log('  弹药点: ' + ammoList.join(', '));
+else console.log('  OK (本图没有弹药点)');
+
 console.log(`\n--- 路线枚举 (${map.start} -> 各终点) ---`);
 const paths = [];
 (function dfs(cur, acc) {
@@ -124,12 +162,12 @@ for (const p of paths) {
     for (let k = 0; k < idx; k++) if (BATTLE.has(N[p[k]].type)) { ord++; prev = p[k]; }
     return `${sid}(第${ord}战后, 基准=${prev || '无'})`;
   });
-  // 弹药点（effect.kind='ammo'）：不返油，只把它前面那场战斗的出战队伍弹药减 1
+  // 弹药点（effect.kind='ammo'）：不返油，只把它前面那场战斗的出战队伍弹药减 N 发
   const ammoInfo = p.filter(id => graph.supplyKind(N[id]) === 'ammo').map(aid => {
     const idx = p.indexOf(aid);
     let ord = 0, prev = null;
     for (let k = 0; k < idx; k++) if (BATTLE.has(N[p[k]].type)) { ord++; prev = p[k]; }
-    return `${aid}(第${ord}战后, 基准=${prev || '无'})`;
+    return `${aid}×${graph.ammoCount(N[aid])}(第${ord}战后, 基准=${prev || '无'})`;
   });
   console.log(`\n  #${i} ${p.join(' -> ')}`);
   console.log(`     战斗 ${battles.length} 场: ${battles.join(', ')}   [终点 ${p[p.length - 1]} 装甲=${graph.armorText(N[p[p.length - 1]])}]`);

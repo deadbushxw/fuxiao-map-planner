@@ -15,7 +15,7 @@
 
   function isBattle(node) { return !!BATTLE_TYPES[node && node.type]; }
 
-  /** 补给点的效果分类：'fuel'(返油) | 'ammo'(弹药-1) | 其它按 effect.kind 原样返回。
+  /** 补给点的效果分类：'fuel'(返油) | 'ammo'(弹药-N，扣 N 发) | 其它按 effect.kind 原样返回。
    *  游戏里三类补给点（油点 / 弹药点 / 回血点）都叫「补给点」，靠图标与效果文本区分，
    *  所以类型仍是 'supply'，差别只在 effect.kind。
    *  约定: 没写 effect 的补给点按 'fuel' 处理（tools/test_core.js 的隔离场景依赖这一条）。 */
@@ -29,6 +29,21 @@
   /** 是否是「返燃料」的补给点。弹药点/回血点不返油，不能当油点参与
    *  "返上一战一半油耗"的计算。 */
   function isFuelPoint(node) { return supplyKind(node) === 'fuel'; }
+
+  /** 弹药点要扣几发（N）。写在 effect.n 里：正整数字，缺省 1。
+   *  所以新图的「弹药-2」写成 { kind: 'ammo', n: 2 }，老数据不写 n（或写 delta: -1）都还是 1 发。
+   *  非弹药点返回 0。判弹量一律用这个函数，不要自己读 effect.n —— 旧写法 delta 也要认。 */
+  function ammoCount(node) {
+    if (supplyKind(node) !== 'ammo') return 0;
+    var e = node.effect || {};
+    var n = e.n;
+    if (n === undefined || n === null) {
+      // 旧数据写法 effect.delta: -1（面板原文「弹药-1」）—— 等价于 n: 1
+      n = (typeof e.delta === 'number' && e.delta < 0) ? -e.delta : 1;
+    }
+    n = Math.floor(Number(n));
+    return (isFinite(n) && n >= 1) ? n : 1;   // 数据写坏时按 1 发兜底，不悄悄多扣
+  }
 
   /** 取 a -> b 这条边（没有则 null） */
   function edgeBetween(map, a, b) {
@@ -66,6 +81,8 @@
    *   battleIndex {节点id: 第几战(从1开始)}
    *   oilPoints   [{ node, afterBattle, basisNode, ordinal }]
    *                afterBattle = 该油点是第几战之后; basisNode = 返油基数取哪一战的出战队伍
+   *   ammoPoints  [{ node, afterBattle, basisNode, n }]
+   *                n = 该弹药点扣几发; ammoAfter[i] = 第 i 战之后一共扣几发（各点 n 之和）
    *   conditions  [{ from, to, edge }] 路线上每条边的条件
    */
   function analyzeRoute(map, nodes) {
@@ -87,8 +104,10 @@
       oilPoints.push({ node: nodes[j], afterBattle: ord, basisNode: basis, ordinal: ord });
     }
 
-    /* 弹药点：效果是「使该点前一个战斗节点的出战队伍弹药 -1」（游戏面板原文「弹药-1」）。
-     * ammoPoints 与 oilPoints 同构；ammoAfter[i] = 第 i 场战斗紧后跟的弹药点个数，
+    /* 弹药点：效果是「使该点前一个战斗节点的出战队伍弹药 -N」（游戏面板原文「弹药-1」，
+     * 新图也出现「弹药-2」—— N 由 ammoCount() 从 effect 里取，缺省 1）。
+     * ammoPoints 与 oilPoints 同构，多带一个 n（该点扣几发）；
+     * ammoAfter[i] = 第 i 场战斗紧后跟的弹药点**一共扣几发**（各点 n 之和），
      * 给 app/oil.js 的弹药台账直接按战斗序号取用，不必自己再走一遍节点序列。 */
     var ammoPoints = [], ammoAfter = [];
     for (var b = 0; b < battles.length; b++) ammoAfter.push(0);
@@ -98,8 +117,9 @@
       for (var k2 = 0; k2 < j2; k2++) {
         if (isBattle(map.nodes[nodes[k2]])) { ord2++; basis2 = nodes[k2]; }
       }
-      ammoPoints.push({ node: nodes[j2], afterBattle: ord2, basisNode: basis2 });
-      if (basis2 !== null) ammoAfter[ord2 - 1]++;
+      var nAmmo = ammoCount(map.nodes[nodes[j2]]);
+      ammoPoints.push({ node: nodes[j2], afterBattle: ord2, basisNode: basis2, n: nAmmo });
+      if (basis2 !== null) ammoAfter[ord2 - 1] += nAmmo;
     }
 
     var conditions = [];
@@ -157,7 +177,8 @@
 
   return {
     BATTLE_TYPES: BATTLE_TYPES, MAX_NODES: MAX_NODES,
-    isBattle: isBattle, isFuelPoint: isFuelPoint, supplyKind: supplyKind, edgeBetween: edgeBetween,
+    isBattle: isBattle, isFuelPoint: isFuelPoint, supplyKind: supplyKind, ammoCount: ammoCount,
+    edgeBetween: edgeBetween,
     enumerateRoutes: enumerateRoutes, analyzeRoute: analyzeRoute,
     routeConds: routeConds, routeKey: routeKey,
     armorList: armorList, bossTotal: bossTotal, armorText: armorText

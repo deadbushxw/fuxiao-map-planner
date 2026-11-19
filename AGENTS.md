@@ -66,7 +66,7 @@ shots/ tools/preview/ tools/batches/   采集中间产物，gitignore，绝不�
 npm test                        # = validate_map + validate_ships + test_core（零依赖，不需要 install）
 node tools/validate_map.js       # 图校验 + 路线枚举，要 0 错误 0 警告
 node tools/validate_ships.js     # 舰灵库校验（舰种/国籍逐字、油耗、id 重复）；空库放行
-node tools/test_core.js          # 核心逻辑单测（296 项）
+node tools/test_core.js          # 核心逻辑单测（360 项）
 node tools/plan_coverage.js --allow-retreat --verify   # 覆盖规划命令行版（默认含非战斗节点）+ 暴力枚举交叉验证
 npm run privacy                  # 发布前自查：本机路径 / 账号数据 / 私人口吻，命中即非 0
 node tools/check_privacy.js --list   # 只列出会被提交的文件
@@ -88,8 +88,10 @@ python tools/serve.py            # http 预览（带 Cache-Control: no-store）�
    （F=55 时一倍返 27、三倍返 82）；每队每轮 ≤5 战；BOSS 点必须强队
 4b. **补给点有三种效果**，游戏里都叫「补给点」，靠 `effect.kind` + 图标区分（油点=绿色油罐、
    弹药点=金色子弹、回血点=绿色爱心）：油点 `fuel`（返上一战一半油）、
-   弹药点 `ammo`（**扣**它前面那个战斗节点的出战队伍 1 发弹药 = 那一队少一次作战次数，
-   面板是红字「弹药-1」，**不是**补给）、回血点 `heal`（回血，不进油耗/弹药模型）。
+   弹药点 `ammo`（**扣**它前面那个战斗节点的出战队伍 N 发弹药 = 那一队少 N 次作战次数，
+   面板是红字「弹药-1」/「弹药-2」，**不是**补给；弹量 N 写 `effect.n`，正整数字、缺省 1，
+   即 `{ kind: "ammo", n: 2 }`，弹量一律用 `graph.ammoCount()` 取；老数据写的
+   `delta: -1` 等价于 1 发、仍然认）、回血点 `heal`（回血，不进油耗/弹药模型）。
    不写 `effect` 的补给点按 `fuel` 处理（老数据兼容）。
    判油点/弹药点一律用 `graph.supplyKind()` / `graph.isFuelPoint()`，不要自己写 `type === 'supply'`
 5. **阵营名逐字**：`凤棲` 是「木 + 妻」不是「凤栖」（AI识别错过）；`纳榭尔` 的「榭」是「木 + 射」。

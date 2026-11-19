@@ -146,6 +146,7 @@ function makeChain(n, ammoAfterBattle) {
   }
   if (ammoAfterBattle >= 1 && ammoAfterBattle <= n) {
     const id = 'A' + ammoAfterBattle, after = 'B' + ammoAfterBattle;
+    // effect 用旧写法 delta:-1（没写 n）—— 老地图就是这么写的，弹药-1 仍按 1 发扣
     m.nodes[id] = { label: id, type: 'supply', effect: { kind: 'ammo', delta: -1, raw: '弹药-1' },
                     next: m.nodes[after].next };
     m.nodes[after].next = [{ to: id, prob: '大', raw: '无条件', cond: [] }];
@@ -192,6 +193,97 @@ const cBig = makeChain(10, 1);
 const bigRes = oil.autoAssign(graph.analyzeRoute(cBig.map, cBig.nodes), twoForm, twoShips, 'x1');
 eq(bigRes.ok, false, '10 战 + 1 个弹药点 = 11 发 > 两队合计 10 发，判不可行');
 eq(/弹药点/.test(bigRes.reason), true, '理由点明是弹药点扣弹，而不是笼统的走不通');
+
+// ---------- 4c. 「弹药-N」：一次扣几发可配置（新图面板是红字「弹药-2」）----------
+console.log('\n[4c] 弹药-N: effect.n 决定扣几发（缺省 1，老数据不变）');
+eq(graph.ammoCount({ type: 'supply', effect: { kind: 'ammo', n: 2 } }), 2, 'effect.n=2 → 扣 2 发');
+eq(graph.ammoCount({ type: 'supply', effect: { kind: 'ammo' } }), 1, '没写 n 的弹药点按 1 发（老行为不变）');
+eq(graph.ammoCount({ type: 'supply', effect: { kind: 'ammo', delta: -1, raw: '弹药-1' } }), 1, '旧写法 delta:-1 等价于 n:1');
+eq(graph.ammoCount({ type: 'supply', effect: { kind: 'ammo', delta: -2 } }), 2, '旧写法 delta:-2 也按 2 发认，不会静默当成 1 发');
+eq(graph.ammoCount({ type: 'supply', effect: { kind: 'ammo', n: 0 } }), 1, 'n 写坏（0）时兜底 1 发，不悄悄多扣');
+eq(graph.ammoCount({ type: 'supply', effect: { kind: 'fuel', percent: 50 } }), 0, '油点不扣弹');
+eq(graph.ammoCount({ type: 'supply', effect: { kind: 'heal' } }), 0, '回血点不扣弹');
+eq(graph.ammoCount({ type: 'supply' }), 0, '不写 effect 的补给点按油点，不扣弹');
+eq(graph.ammoCount({ type: 'battle' }), 0, '战斗点不是弹药点');
+
+// 把 makeChain 造出来的弹药点改成「弹药-N」
+function withAmmoN(chain, afterBattle, n) {
+  chain.map.nodes['A' + afterBattle].effect = { kind: 'ammo', n: n, raw: '弹药-' + n };
+  return chain;
+}
+const c2n = withAmmoN(makeChain(5, 1), 1, 2);
+const a2n = graph.analyzeRoute(c2n.map, c2n.nodes);
+eq(a2n.ammoAfter[0], 2, '弹药-2 记成"第 1 战之后扣 2 发"');
+eq(a2n.ammoPoints.map(o => o.node + '@' + o.basisNode + '×' + o.n), ['A1@B1×2'], 'ammoPoints 带上弹量 n');
+eq(oil.ammoLedger(a2n, [0, 0, 0, 0, 1]).ok, false,
+   '弹药-2 时 1 队打 4 战就接不上第 5 战（同一个分配在弹药-1 下是合法的）');
+eq(oil.ammoLedger(a5a, [0, 0, 0, 0, 1]).ok, true, '对照: 弹药-1 时这个分配合法');
+const led2n = oil.ammoLedger(a2n, [0, 0, 0, 1, 1]);
+eq(led2n.ok, true, '弹药-2 时 1 队打 3 战、2 队打 2 战就合法');
+eq(led2n.ammo, [5, 2], '1 队 = 3 战 + 扣 2 发 = 5；2 队 2 战 = 2');
+eq(led2n.tolls.length, 1, '一个弹药点只产生一条扣弹明细');
+eq(led2n.tolls[0].amount, 2, '明细里的弹量 = 2');
+eq(led2n.tolls[0].appliedAmount, 2, '两发都扣掉了');
+eq(led2n.tolls[0].applied, true, '整条明细扣完 → applied');
+
+// 扣不完的情况：一次要扣的发数超过该队剩余弹药
+const c2t = withAmmoN(makeChain(5, 5), 5, 2);
+const a2t = graph.analyzeRoute(c2t.map, c2t.nodes);
+const led2t = oil.ammoLedger(a2t, [0, 0, 0, 0, 0]);
+eq(led2t.ok, true, '末尾弹药-2 不把已经合法的 5 战路线误报成超限');
+eq(led2t.tolls[0].applied, false, '1 队已用满 5 发，这 2 发无处可扣');
+eq(led2t.tolls[0].appliedAmount, 0, 'appliedAmount 记实际扣掉 0 发');
+eq(led2t.ammo, [5, 0], '计数封顶在 5');
+const c3n = withAmmoN(makeChain(5, 4), 4, 3);
+const a3n = graph.analyzeRoute(c3n.map, c3n.nodes);
+const led3n = oil.ammoLedger(a3n, [0, 0, 0, 0, 1]);
+eq(led3n.ok, true, '弹药-3 时第 5 战换 2 队就合法');
+eq(led3n.tolls[0].amount, 3, '明细弹量 = 3');
+eq(led3n.tolls[0].appliedAmount, 1, '1 队只剩 1 发余量，只扣得下 1 发');
+eq(led3n.tolls[0].applied, false, '弹量没扣全 → applied=false');
+eq(led3n.ammo, [5, 1], '1 队封顶 5 发，2 队 1 战');
+
+// 自动分配: 早退界与穷举都按 N 累计
+const c8n = withAmmoN(makeChain(8, 1), 1, 2);
+const r8n = oil.autoAssign(graph.analyzeRoute(c8n.map, c8n.nodes), twoForm, twoShips, 'x1');
+eq(r8n.ok, true, '8 战 + 弹药-2 = 10 发，正好用满两队合计上限，仍可走通');
+eq(r8n.result.ammo[0] + r8n.result.ammo[1], 10, '弹药合计 = 8 战 + 2 发扣弹');
+const c9n = withAmmoN(makeChain(9, 1), 1, 2);
+const r9n = oil.autoAssign(graph.analyzeRoute(c9n.map, c9n.nodes), twoForm, twoShips, 'x1');
+eq(r9n.ok, false, '9 战 + 弹药-2 = 11 发 > 两队合计 10 发，判不可行');
+eq(/弹药点/.test(r9n.reason), true, '理由里点明是弹药点扣弹');
+
+// 同一场战斗后跟多个弹药点: 弹量累加到同一格，明细各记各的
+const multiAmmoMap = {
+  start: 'S0',
+  nodes: {
+    S0: { label: '起点', type: 'start', next: [{ to: 'B1', prob: '大', raw: '无条件', cond: [] }] },
+    B1: { label: 'B1', type: 'battle', next: [{ to: 'A1', prob: '大', raw: '无条件', cond: [] }] },
+    A1: { label: 'A1', type: 'supply', effect: { kind: 'ammo', n: 2, raw: '弹药-2' },
+          next: [{ to: 'A2', prob: '大', raw: '无条件', cond: [] }] },
+    A2: { label: 'A2', type: 'supply', effect: { kind: 'ammo', n: 1, raw: '弹药-1' },
+          next: [{ to: 'B2', prob: '大', raw: '无条件', cond: [] }] },
+    B2: { label: 'B2', type: 'battle', next: [] }
+  }
+};
+const multiA = graph.analyzeRoute(multiAmmoMap, ['S0', 'B1', 'A1', 'A2', 'B2']);
+eq(multiA.ammoAfter, [3, 0], '两个弹药点（2+1）累加到同一场战斗之后（第 2 战之后为 0）');
+const multiLed = oil.ammoLedger(multiA, [0, 0]);
+eq(multiLed.tolls.map(t => t.node + '×' + t.amount), ['A1×2', 'A2×1'], '每个弹药点各记一条明细，弹量各自保留');
+eq(multiLed.ammo, [5, 0], '1 队 = 2 战 + 扣 3 发 = 5');
+eq(multiLed.ok, true, '这条 2 战路线仍然合法');
+
+// 兜底：手搓的 analysis 只带 ammoAfter 数值、没有 ammoPoints 时，也要按数值扣
+const bareA = { battles: ['B1', 'B2'], bossSet: {}, oilPoints: [], ammoAfter: [2, 0] };
+const bareLed = oil.ammoLedger(bareA, [0, 0]);
+eq(bareLed.ok, true, '只有 ammoAfter 的 analysis 也能记账');
+eq(bareLed.ammo, [4, 0], '1 队 = 2 战 + 扣 2 发 = 4');
+eq(bareLed.tolls.length, 1, '兜底也产生一条扣弹明细');
+eq(bareLed.tolls[0].amount, 2, '兜底明细的弹量 = ammoAfter 的数值');
+eq(bareLed.tolls[0].node, null, '兜底明细没有节点 id');
+// compute 是界面取数的那一层，扣弹明细的弹量必须传出去
+eq(oil.compute(a2n, tinyForm, tinyShips, [0, 0, 0, 1, 1], 'x1').tolls.map(t => t.amount), [2],
+   'compute 返回的扣弹明细带弹量（界面按它显示「弹药-2」）');
 
 // ---------- 5. 真实地图全路线 ----------
 console.log('\n[5] 真实地图（博览会的奇妙相遇/地狱EX）');
@@ -264,6 +356,38 @@ eq(dyF.battles.length, 6, '电影大作战 C→E→F→J→L→M: 6 场战斗（
 eq(dyF.oilPoints.map(o => o.node), ['F', 'M'], '这条路 F / M 两个油点');
 eq(graph.armorText(dyzdz.nodes.P), '中甲', '电影大作战 P 点装甲 = 中甲');
 eq(graph.armorText(dyzdz.nodes.Q), '轻甲', '电影大作战 Q 点装甲 = 轻甲');
+
+// 「月光下的童话 / 地狱EX」: 第一张带「弹药-2」的图（effect.n=2），首通走 START->B->D->F->G->H->I->M->R
+const ygxdth = global.window.FX_MAPS.find(m => m.id === 'yueguangxiaodetonghua-dex');
+eq(!!ygxdth, true, '月光下的童话已注册');
+eq(Object.keys(ygxdth.nodes).length, 20, '月光下的童话 20 个节点（START + A..S）');
+eq(ygxdth.screen, { w: 2316, h: 1080 }, '月光下的童话按手机横屏 2316x1080 记录坐标');
+const ygRoutes = graph.enumerateRoutes(ygxdth);
+eq(ygRoutes.length, 15, '月光下的童话 15 条路线');
+const ygTerm = {};
+ygRoutes.forEach(r => { const t = r[r.length - 1]; ygTerm[t] = (ygTerm[t] || 0) + 1; });
+eq(Object.keys(ygTerm).sort().map(k => k + '=' + ygTerm[k]), ['O=3', 'P=3', 'R=6', 'S=3'], '终点分布 O=3 P=3 R=6 S=3');
+let ygMaxBattles = 0;
+ygRoutes.forEach(r => { const a = graph.analyzeRoute(ygxdth, r); if (a.battles.length > ygMaxBattles) ygMaxBattles = a.battles.length; });
+eq(ygMaxBattles, 8, '月光下的童话最长路线 8 战');
+eq(graph.ammoCount(ygxdth.nodes.F), 2, 'F 是弹药点，面板「弹药-2」→ effect.n = 2');
+eq(graph.supplyKind(ygxdth.nodes.F), 'ammo', 'F 的补给效果是 ammo（不是油点）');
+eq(graph.isFuelPoint(ygxdth.nodes.F), false, '弹药点不返油，不参与返油计算');
+eq(graph.supplyKind(ygxdth.nodes.J), 'heal', 'J 是回血点');
+eq(graph.isFuelPoint(ygxdth.nodes.O), true, 'O 是油点终点');
+eq(graph.armorText(ygxdth.nodes.R), '重甲', 'R 的 BOSS 装甲 = 重甲');
+eq(graph.armorText(ygxdth.nodes.S), '重甲', 'S 的 BOSS 装甲 = 重甲');
+eq(ygxdth.nodes.R.goldDrops.map(d => d.name), ['敦刻尔克'], 'R 的金色掉落 = 敦刻尔克');
+eq(ygxdth.nodes.S.goldDrops.map(d => d.name), ['希佩尔海军上将'], 'S 的金色掉落 = 希佩尔海军上将');
+const ygA = graph.analyzeRoute(ygxdth, ['START', 'B', 'D', 'F', 'G', 'H', 'I', 'M', 'R']);
+eq(ygA.battles, ['B', 'D', 'G', 'H', 'I', 'M', 'R'], '首通路线 7 场战斗（F 补给点不算战斗）');
+eq(ygA.ammoAfter, [0, 2, 0, 0, 0, 0, 0], '弹药点的 2 发扣在第 2 战（D）之后');
+eq(ygA.ammoPoints.map(o => o.node + '@' + o.afterBattle + '<' + o.basisNode + '×' + o.n), ['F@2<D×2'], 'F 扣 2 发，基数是 D');
+eq(ygA.oilPoints.length, 0, '首通路线没有油点，不返油');
+const ygStrongForm = { strongTeam: 1, teams: [{ ships: ['s1'] }, { ships: ['s2'] }] };
+const ygAssign = [0, 1, 0, 0, 0, 0, 1];   // B/G/H/I/M 由 1 队打，D/R（含 boss）由 2 队打
+eq(oil.checkAssignment(ygA, ygStrongForm, ygAssign), null, '首通分配（D、R 由强队）合法');
+eq(oil.ammoLedger(ygA, ygAssign).ammo, [5, 4], '1 队 5 战满弹、2 队 = D+R 两战 + F 扣 2 = 4 发');
 
 // 所有地图的节点坐标都必须落在各自 screen 记录的画面内（换设备分辨率时最容易错的地方）
 const outOfScreen = [];
@@ -552,6 +676,21 @@ const badOps = [], badKinds = [], badKeys = [];
 eq(badOps, [], '所有地图数据的运算符都能被求值器识别（含全角 ≥）');
 eq(badKinds, [], '所有地图数据的 kind 都被支持');
 eq(badKeys, [], '所有地图的舰种/阵营条件都带 key');
+
+// 弹药点 effect 的契约：弹量写 effect.n（≥1 的整数，缺省 1），旧写法 delta 兼容但不能再错
+const badAmmo = [];
+(global.window.FX_MAPS || []).forEach(m => Object.keys(m.nodes).forEach(id => {
+  const n = m.nodes[id];
+  if (graph.supplyKind(n) !== 'ammo') {
+    if (n.effect && n.effect.n !== undefined) badAmmo.push(`${m.id}/${id} 只有弹药点能带 effect.n`);
+    return;
+  }
+  const e = n.effect || {};
+  if (e.n !== undefined && (typeof e.n !== 'number' || !Number.isInteger(e.n) || e.n < 1)) badAmmo.push(`${m.id}/${id} n=${JSON.stringify(e.n)}`);
+  if (e.delta !== undefined && (typeof e.delta !== 'number' || !Number.isInteger(e.delta) || e.delta > -1)) badAmmo.push(`${m.id}/${id} delta=${JSON.stringify(e.delta)}`);
+  if (graph.ammoCount(n) < 1) badAmmo.push(`${m.id}/${id} 弹量<1`);
+}));
+eq(badAmmo, [], '所有地图的弹药点弹量都合法（effect.n 为 ≥1 整数，旧写法 delta 等价）');
 
 // terminal: true 是"这个普通战斗点/补给点确实是终点"的显式确认（validate_map 据此不再报警），
 // 所以它只能出现在 battle/supply 且必须真的没有出边 —— 写错要当错误报出来。

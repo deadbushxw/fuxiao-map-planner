@@ -136,7 +136,11 @@
       var sk = FX.graph && FX.graph.supplyKind ? FX.graph.supplyKind(node) : ((se && se.kind) || 'fuel');
       if (!se) lines.push('补给点');
       else if (sk === 'fuel') lines.push('可取得 ' + se.percent + '% 燃料');
-      else if (sk === 'ammo') lines.push((se.raw || '弹药-1') + '（经过它要扣 1 发弹药：该点前一个战斗节点的出战队伍少一次作战次数）');
+      else if (sk === 'ammo') {
+        var nAmmo = FX.graph && FX.graph.ammoCount ? FX.graph.ammoCount(node) : 1;
+        lines.push((se.raw || ('弹药-' + nAmmo)) + '（经过它要扣 ' + nAmmo +
+          ' 发弹药：该点前一个战斗节点的出战队伍少 ' + nAmmo + ' 次作战次数）');
+      }
       else lines.push(se.raw || '补给点');
     }
     (node.next || []).forEach(function (e) {
@@ -253,13 +257,13 @@
                                 stroke: '#0a1a2a', 'stroke-width': 5, 'paint-order': 'stroke' }, g);
           ot.textContent = '第' + op.afterBattle + '战后';
         }
-        // 弹药点：同一套位置显示「弹药-1」，颜色跟着子弹走
+        // 弹药点：同一套位置显示「弹药-N」（effect.n，缺省 1），颜色跟着子弹走
         var ap = (analysis.ammoPoints || []).filter(function (o) { return o.node === id; })[0];
         if (ap) {
           var at = el('text', { x: n.x, y: n.y + 58, 'text-anchor': 'middle', 'font-size': 26,
                                 'font-weight': 'bold', fill: '#ffd24a',
                                 stroke: '#0a1a2a', 'stroke-width': 5, 'paint-order': 'stroke' }, g);
-          at.textContent = '弹药-1';
+          at.textContent = '弹药-' + (ap.n || 1);
         }
       }
 
