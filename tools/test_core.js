@@ -389,6 +389,38 @@ const ygAssign = [0, 1, 0, 0, 0, 0, 1];   // B/G/H/I/M 由 1 队打，D/R（含 
 eq(oil.checkAssignment(ygA, ygStrongForm, ygAssign), null, '首通分配（D、R 由强队）合法');
 eq(oil.ammoLedger(ygA, ygAssign).ammo, [5, 4], '1 队 5 战满弹、2 队 = D+R 两战 + F 扣 2 = 4 发');
 
+// 「花火之夜 / 地狱EX」: 纸风车图，18 节点 / 21 边 / 6 路线；L 回血、P 油点，Q 两个中甲 BOSS
+const hhzy = global.window.FX_MAPS.find(m => m.id === 'huohuozhiye-dex');
+eq(!!hhzy, true, '花火之夜已注册');
+eq(Object.keys(hhzy.nodes).length, 18, '花火之夜 18 个节点（START + A~Q）');
+eq(hhzy.screen, { w: 2316, h: 1080 }, '花火之夜按手机横屏 2316x1080 记录坐标');
+eq(hhzy.levelRequirement, 35, '花火之夜等级需求 Lv.35');
+const hhRoutes = graph.enumerateRoutes(hhzy);
+eq(hhRoutes.length, 6, '花火之夜 6 条路线');
+const hhTerm = {};
+hhRoutes.forEach(r => { const t = r[r.length - 1]; hhTerm[t] = (hhTerm[t] || 0) + 1; });
+eq(Object.keys(hhTerm).sort().map(k => k + '=' + hhTerm[k]), ['N=2', 'Q=4'], '终点分布 N=2 Q=4');
+const hhBattleCounts = hhRoutes.map(r => graph.analyzeRoute(hhzy, r).battles.length).sort();
+eq(hhBattleCounts, [7, 7, 8, 8, 9, 9], '六条路线的战斗数 7/7/8/8/9/9');
+eq(graph.supplyKind(hhzy.nodes.L), 'heal', 'L 是回血点');
+eq(graph.isFuelPoint(hhzy.nodes.P), true, 'P 是油点（有出边，经过后继续分流）');
+eq(graph.isFuelPoint(hhzy.nodes.L), false, '回血点 L 不算油点，不参与返油');
+const hhOil = graph.analyzeRoute(hhzy, ['START', 'A', 'B', 'C', 'D', 'E', 'G', 'K', 'O', 'P', 'Q']);
+eq(hhOil.battles, ['A', 'B', 'C', 'D', 'E', 'G', 'K', 'O', 'Q'], '经 P 的路线 9 战（L/P 补给点不算战斗）');
+eq(hhOil.oilPoints.map(o => o.node + '@' + o.afterBattle + '<' + o.basisNode), ['P@8<O'], 'P 是第 8 战后的油点，返油基准是 O');
+eq(hhOil.ammoPoints.length, 0, '花火之夜没有弹药点');
+eq(hhzy.nodes.Q.bosses.map(b => b.type + '×' + b.count + '(' + b.armor + ')'), ['航母×1(中甲)', '航母×1(中甲)'], 'Q 的两个带红标 BOSS 都是 航母×1、中甲');
+eq(graph.armorText(hhzy.nodes.Q), '中甲', 'Q 的 BOSS 装甲 = 中甲');
+eq(graph.bossTotal(hhzy.nodes.Q), 2, 'Q 共 2 个 BOSS');
+eq(graph.armorText(hhzy.nodes.N), '轻甲', 'N 面板大卡片装甲 = 轻甲');
+eq(hhzy.nodes.N.bosses.length, 0, 'N 的敌人列表无红标 BOSS，bosses 留空，不虚报 BOSS 数量');
+eq(hhzy.nodes.N.armor + '/' + hhzy.nodes.N.bossesFromCard, '轻甲/true', 'N 的轻甲来自大卡片，bossesFromCard 标明来源');
+eq(graph.bossTotal(hhzy.nodes.N), 0, 'N 按红标统计为 0 个 BOSS，但类型仍是 boss（强队约束保留）');
+eq(hhzy.nodes.Q.goldDrops.map(d => d.name + '/' + d.shipClass + '/' + d.up), ['波拉/扎拉级/true'], 'Q 唯一金色掉落 = 波拉（扎拉级、掉落UP）');
+eq(hhzy.nodes.N.goldDrops.map(d => d.name + '/' + d.shipClass + '/' + d.up), ['厌战/伊丽莎白女王级/true'], 'N 唯一金色掉落 = 厌战（伊丽莎白女王级、掉落UP）');
+eq(hhzy.nodes.Q.goldDrops[0].faction + '/' + hhzy.nodes.Q.goldDrops[0].shipType, '列加杜/重巡', '波拉国籍舰种逐字 = 列加杜 / 重巡');
+eq(hhzy.nodes.N.goldDrops[0].faction + '/' + hhzy.nodes.N.goldDrops[0].shipType, '洛蒙瑞亚/战列', '厌战国籍舰种逐字 = 洛蒙瑞亚 / 战列');
+
 // 所有地图的节点坐标都必须落在各自 screen 记录的画面内（换设备分辨率时最容易错的地方）
 const outOfScreen = [];
 global.window.FX_MAPS.forEach(m => {
@@ -771,14 +803,20 @@ eq(graph.armorText(map.nodes.S), '轻甲+中甲', 'S 点装甲显示成 轻甲+�
 eq(graph.bossTotal(map.nodes.S), 2, 'S 点有 2 个 BOSS（轻巡 + 战巡）');
 eq(graph.armorList({ armor: '中甲' }), ['中甲'], '兼容只写单个 armor 的旧数据');
 eq(graph.armorList({}), [], '没有 BOSS 数据时返回空数组而不是崩掉');
-// 数据完整性：所有 boss 点都必须是 bosses 数组，且每项带 type/armor
-const badBoss = Object.keys(map.nodes).filter(id => {
-  const n = map.nodes[id];
-  if (n.type !== 'boss') return false;
-  return !Array.isArray(n.bosses) || !n.bosses.length ||
-         n.bosses.some(b => !b || !b.type || !b.armor);
-});
-eq(badBoss, [], '所有 BOSS 点的 bosses 数据都完整（type + armor）');
+// 数据完整性：所有 boss 点都必须是 bosses 数组，且每项带 type/armor。
+// 唯一例外：面板没有红标 BOSS 时，显式 bossesFromCard:true + armor 可让 bosses 为空（花火之夜 N）。
+const badBoss = [];
+global.window.FX_MAPS.forEach(m => Object.keys(m.nodes).forEach(id => {
+  const n = m.nodes[id];
+  if (n.type !== 'boss') return;
+  if (!Array.isArray(n.bosses)) { badBoss.push(m.id + '/' + id + ' 缺 bosses 数组'); return; }
+  if (!n.bosses.length) {
+    if (!(n.bossesFromCard && n.armor)) badBoss.push(m.id + '/' + id + ' bosses 为空且无 bossesFromCard+armor');
+    return;
+  }
+  if (n.bosses.some(b => !b || !b.type || !b.armor)) badBoss.push(m.id + '/' + id + ' boss 条目缺 type/armor');
+}));
+eq(badBoss, [], '所有 BOSS 点的 bosses 数据都完整（type + armor；仅显式 bossesFromCard 可留空）');
 
 console.log('\n[14] 一轮代币收益（限时活动口径: BOSS 90 / 普通战斗点 40 / 非战斗点 0）');
 eq(oil.TOKEN_REWARD, { boss: 90, battle: 40 }, '代币单价集中在 TOKEN_REWARD 一处，便于修正');

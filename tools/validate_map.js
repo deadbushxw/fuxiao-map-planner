@@ -10,7 +10,9 @@
  *         否则报"没有出边但不是 boss"的警告；反过来 terminal: true 也必须真的没有出边、
  *         且类型只能是 battle / supply（写错会报错，不是警告）
  *   5. 同一节点的多条分支条件不应完全相同
- *   6. 补给点 effect 合法: kind 只能是 fuel / ammo / heal；弹药点的弹量写 effect.n
+ *   6. BOSS 点的 bosses 须为非空数组；唯一例外是显式 bossesFromCard:true 且给 armor 的
+ *      无红标 BOSS 面板（花火之夜 N），此时 bosses 可为空，BOSS 数记 0、装甲读大卡片 armor
+ *   7. 补给点 effect 合法: kind 只能是 fuel / ammo / heal；弹药点的弹量写 effect.n
  *      （≥1 的整数，缺省 1），旧写法 effect.delta: -1 仍兼容但不再推荐；
  *      effect 只允许出现在补给点上
  * 输出: 每条 start->终点 的路线, 含战斗数、油点位置、弹药点弹量、条件链
@@ -91,7 +93,17 @@ if (!errors) console.log('  OK');
 console.log('--- 6. BOSS 点数据完整性 ---');
 for (const [id, n] of Object.entries(N)) {
   if (n.type !== 'boss') continue;
-  if (!Array.isArray(n.bosses) || !n.bosses.length) { err(`${id} 是 BOSS 点但没有 bosses 数组`); continue; }
+  if (!Array.isArray(n.bosses)) { err(`${id} 是 BOSS 点但没有 bosses 数组`); continue; }
+  if (!n.bosses.length) {
+    // 极端面板：标题是战斗点(BOSS)，但敌人列表没有任何红色 BOSS 横幅（花火之夜 N）。
+    // 不能为了过校验虚报 BOSS 数量；只有显式标 bossesFromCard 且给了大卡片装甲才放行。
+    if (n.bossesFromCard && n.armor) {
+      console.log(`  ${id}: 大卡片 ${n.armor}；无红标 BOSS 条目，bosses 留空（bossesFromCard）`);
+      continue;
+    }
+    err(`${id} 是 BOSS 点但 bosses 为空（若确无带红标 BOSS，须写 armor + bossesFromCard: true）`);
+    continue;
+  }
   n.bosses.forEach((b, i) => {
     if (!b || !b.type) err(`${id} 第 ${i + 1} 个 BOSS 缺 type`);
     if (!b || !b.armor) err(`${id} 第 ${i + 1} 个 BOSS 缺 armor`);

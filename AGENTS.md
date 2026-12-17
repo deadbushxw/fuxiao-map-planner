@@ -66,7 +66,7 @@ shots/ tools/preview/ tools/batches/   采集中间产物，gitignore，绝不�
 npm test                        # = validate_map + validate_ships + test_core（零依赖，不需要 install）
 node tools/validate_map.js       # 图校验 + 路线枚举，要 0 错误 0 警告
 node tools/validate_ships.js     # 舰灵库校验（舰种/国籍逐字、油耗、id 重复）；空库放行
-node tools/test_core.js          # 核心逻辑单测（360 项）
+node tools/test_core.js          # 核心逻辑单测（384 项）
 node tools/plan_coverage.js --allow-retreat --verify   # 覆盖规划命令行版（默认含非战斗节点）+ 暴力枚举交叉验证
 npm run privacy                  # 发布前自查：本机路径 / 账号数据 / 私人口吻，命中即非 0
 node tools/check_privacy.js --list   # 只列出会被提交的文件
@@ -127,6 +127,8 @@ python tools/serve.py            # http 预览（带 Cache-Control: no-store）�
 4. `node tools/validate_map.js <地图id>` 必须 **0 错误 0 警告**；普通战斗点 / 补给点做终点时
    在数据里写 `terminal: true`（校验器据此区分「正常终点」和「漏了出边」）
 5. 条件里的阵营名逐字核对；BOSS 用 `bosses: [{type, count, armor}]` 数组（一个点可能有多个 BOSS）
+   例外：面板标题是「战斗点(BOSS)」但敌人列表没有任何红色 BOSS 横幅时（花火之夜 N），保留
+   `type: "boss"`、`bosses: []`，用 `armor` 记大卡片装甲并标 `bossesFromCard: true`；不要虚报 BOSS 数量
 
 ## 八、文档写作约定
 
