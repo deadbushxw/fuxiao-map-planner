@@ -44,7 +44,6 @@ app/
   store.js              状态持久化 + 文件/草稿按 id 合并 + 导出导入
   map-ui.js             地图 SVG 渲染与交互
   fleet-ui.js           舰灵库与编队编辑界面
-  history-file.js       路线历史落盘（手动导出 / 绑定 local/ 目录自动写）
   main.js               装配与启动（含模块自检 + 补载）
   style.css
 data/
@@ -66,7 +65,7 @@ shots/ tools/preview/ tools/batches/   采集中间产物，gitignore，绝不�
 npm test                        # = validate_map + validate_ships + test_core（零依赖，不需要 install）
 node tools/validate_map.js       # 图校验 + 路线枚举，要 0 错误 0 警告
 node tools/validate_ships.js     # 舰灵库校验（舰种/国籍逐字、油耗、id 重复）；空库放行
-node tools/test_core.js          # 核心逻辑单测（436 项）
+node tools/test_core.js          # 核心逻辑单测（432 项）
 node tools/plan_coverage.js --allow-retreat --verify   # 覆盖规划命令行版（默认含非战斗节点）+ 暴力枚举交叉验证
 npm run privacy                  # 发布前自查：本机路径 / 账号数据 / 私人口吻，命中即非 0
 node tools/check_privacy.js --list   # 只列出会被提交的文件
@@ -117,7 +116,6 @@ python tools/serve.py            # http 预览（带 Cache-Control: no-store）�
 | 覆盖规划 | `app/coverage.js`（网页端与 `tools/plan_coverage.js` 共用） |
 | 界面 | `app/map-ui.js`、`app/fleet-ui.js`、`app/main.js`、`app/style.css` |
 | 持久化 / 合并 / 导出导入 | `app/store.js` |
-| 历史落盘 / 目录绑定 | `app/history-file.js` |
 | 地图数据 | `data/maps/*.js`（新增图见下） |
 
 ## 七、新增一张活动地图

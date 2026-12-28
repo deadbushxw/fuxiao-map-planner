@@ -302,19 +302,6 @@ header .spacer { flex: 1 1 auto; }
 
 .fx-storage-warn { color: var(--warn); font-weight: 600; }
 
-/* 未绑定 local/ 目录时的顶端横幅 */
-.fx-banner {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 7px 14px;
-  background: linear-gradient(90deg, #3b2408 0%, #2a1b08 100%);
-  border-bottom: 1px solid var(--warn);
-  color: #ffe2ad;
-  box-shadow: inset 4px 0 0 var(--warn);
-}
-.fx-banner-text { flex: 1 1 340px; min-width: 0; font-size: 12px; }
-.fx-banner .fx-btn { flex: 0 0 auto; }
-.fx-banner-close { color: var(--muted); }
-
 /* ================= 主工作区：海图 + 右侧战术栏 ================= */
 .content {
   flex: 1 1 0%; display: flex; min-height: 0;
@@ -1200,14 +1187,6 @@ td.unk { color: var(--warn); font-weight: 700; }
 }
 
 /* 历史管理面板 */
-.fx-hist-save {
-  margin: 8px 0; padding: 9px 11px;
-  background: rgba(20, 38, 56, 0.75);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--blue);
-  border-radius: 3px;
-}
-.fx-hist-save b { color: var(--blue-soft); }
 .fx-hist-table { margin-top: 6px; }
 .fx-hist-table td { vertical-align: middle; }
 .fx-hist-map {

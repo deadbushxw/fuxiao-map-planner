@@ -986,33 +986,8 @@ eq(store.clearHistory('old'), true, '清空某张地图的全部历史');
 eq(store.historyByMap === undefined && store.state.historyByMap.old, undefined, '清空后该地图不再出现在列表里');
 eq(store.historyList(), [], '全清空后列表为空');
 
-// ---------- 16. 未绑定目录的顶端横幅 ----------
-console.log('\n[16] 未绑定目录的顶端横幅（bannerFor）');
-const histFile = require(path.join(__dirname, '..', 'app', 'history-file.js'));
-const B = (patch) => histFile.bannerFor(patch || {});
-
-eq(B({ supported: true, bound: false }).show, true, '支持绑定且没绑定 → 横幅出现');
-eq(B({ supported: true, bound: false }).kind, 'bind', '没绑定时是「去绑定」这一种');
-eq(B({ supported: true, bound: false }).actionText, '选择 local/ 目录并绑定', '没绑定时按钮文案是明确的动作');
-eq(B({ supported: false, bound: false }).show, false, '浏览器不支持目录绑定 → 整条不出现（免得给一个点不动的按钮）');
-eq(B({ supported: true, bound: true, needsPermission: false }).show, false, '绑定且权限正常 → 不出现');
-const repair = B({ supported: true, bound: true, needsPermission: true, dirName: 'local' });
-eq(repair.show, true, '绑定过但权限失效 → 横幅出现');
-eq(repair.kind, 'repair', '权限失效是「重新授权」这一种，不是「去绑定」');
-eq(repair.text.indexOf('local') >= 0, true, '重新授权文案里带上目录名，用户知道是哪个目录');
-eq(repair.actionText, '重新授权 local/ 目录', '重新授权的按钮文案');
-eq(B({ supported: true, bound: true, needsPermission: true }).text.indexOf('需要重新授权') >= 0, true,
-   '没记住目录名时也要说清是权限失效');
-eq(B().show, false, '传空对象不崩且不显示');
-eq(B({ supported: true, bound: false }).text.indexOf('丢') >= 0, true, '文案说清不绑定的后果（会丢历史）');
-// 不变量：凡是 show=true 就必须有非空按钮文案 —— 否则横幅就成了"只给文字提示"
-eq([{ supported: true, bound: false }, { supported: true, bound: true, needsPermission: true }]
-     .map(s => (B(s).actionText || '').length > 0), [true, true], '每种要显示的横幅都必须自带按钮文案');
-
-// ---------- 17. 旧草稿里的覆盖规划选项 ----------
-console.log('\n[17] 旧草稿的覆盖规划选项（包括非战斗节点默认开）');
-/* 老版本草稿里的 coverageOpts 没有 includeNonBattle 字段。委托解锁要求跑遍所有节点，
- * 所以这种旧草稿读出来必须是「勾上」，不能因为缺字段变成关掉。 */
+// ---------- 16. 路线历史写入浏览器缓存 + 旧 local/history.local.js 一次性迁移 ----------
+console.log('\n[16] 路线历史浏览器缓存持久化与旧文件一次性迁移');
 const fakeStorage = { data: null };
 global.window.localStorage = {
   getItem: () => fakeStorage.data,
@@ -1021,6 +996,46 @@ global.window.localStorage = {
 };
 global.window.FX_SHIPS = [];
 global.window.FX_FLEETS = [];
+
+// 场景 A：从旧版 local/history.local.js 切回浏览器缓存 —— 草稿里缺 historyByMap，应一次性迁入并落盘
+global.window.FX_HISTORY = {
+  mLegacy: { manual: { nodes: ['START', 'A', 'B'], at: 1234 }, auto: null }
+};
+fakeStorage.data = JSON.stringify({ ships: [], fleets: [] });
+store.init();
+eq(store.historyOf('mLegacy').manual.nodes, ['START', 'A', 'B'], '草稿缺 historyByMap 时从 FX_HISTORY 一次性迁入');
+eq(JSON.parse(fakeStorage.data).historyByMap.mLegacy.manual.nodes, ['START', 'A', 'B'], '迁入后立刻落盘到 localStorage');
+
+// 场景 B：改写与清空都会写进 localStorage，且不会因为旧文件还在而"复活"
+store.recordHistory('mNew', 'auto', ['START', 'C', 'D']);
+eq(JSON.parse(fakeStorage.data).historyByMap.mNew.auto.nodes, ['START', 'C', 'D'], '新增历史即时写入 localStorage');
+eq(global.window.FX_HISTORY.mNew, undefined, '深拷贝隔离：修改 state.historyByMap 不会污染 window.FX_HISTORY');
+
+store.clearHistory('mLegacy');
+store.clearHistory('mNew');
+eq(JSON.parse(fakeStorage.data).historyByMap, {}, '全部清空后 localStorage 里保留空对象 {}');
+store.init();
+eq(store.historyList(), [], '重新加载后以 localStorage 的 {} 为准，不会被旧 FX_HISTORY 复活');
+
+// 场景 C：重开页面后正常从 localStorage 读回历史（不再依赖 FX_HISTORY）
+global.window.FX_HISTORY = undefined;
+store.recordHistory('mKeep', 'manual', ['START', 'X', 'Y']);
+store.state.historyByMap = {};
+store.init();
+eq(store.historyOf('mKeep').manual.nodes, ['START', 'X', 'Y'], '刷新/重开页面直接从 localStorage 恢复历史');
+
+// 场景 D：全新空浏览器且存在 FX_HISTORY 时也能正常一次性导入
+fakeStorage.data = null;
+global.window.FX_HISTORY = { mFresh: { manual: null, auto: { nodes: ['START', 'Z'], at: 5678 } } };
+store.init();
+eq(store.historyOf('mFresh').auto.nodes, ['START', 'Z'], '全新空缓存时也能从 FX_HISTORY 一次性导入');
+eq(JSON.parse(fakeStorage.data).historyByMap.mFresh.auto.nodes, ['START', 'Z'], '导入结果同步写入 localStorage');
+global.window.FX_HISTORY = undefined;
+
+// ---------- 17. 旧草稿里的覆盖规划选项 ----------
+console.log('\n[17] 旧草稿的覆盖规划选项（包括非战斗节点默认开）');
+/* 老版本草稿里的 coverageOpts 没有 includeNonBattle 字段。委托解锁要求跑遍所有节点，
+ * 所以这种旧草稿读出来必须是「勾上」，不能因为缺字段变成关掉。 */
 fakeStorage.data = JSON.stringify({ ships: [], fleets: [], coverageOpts: { allowRetreat: false } });
 store.init();
 eq(store.state.coverageOpts.includeNonBattle, true, '旧草稿缺字段 → includeNonBattle 默认开');

@@ -291,7 +291,7 @@
     }
     S.selectedRouteKey = FX.graph.routeKey(routeNodes);
     // 在地图上一个一个点出来的 = 手动路线，记进本地历史
-    recHistory('manual', routeNodes);
+    FX.store.recordHistory(MAP.id, 'manual', routeNodes);
     FX.store.save();
     rerender();
   }
@@ -313,73 +313,6 @@
     S.assign = [];
     FX.store.save();
     rerender();
-  }
-
-  /** 历史改动了：标记未写盘；如果绑了 local/ 目录就顺手自动写一份 */
-  function afterHistoryChange() {
-    if (!FX.historyFile) return;
-    FX.historyFile.markDirty();
-    FX.historyFile.autoSave().then(function (ok) { if (ok) rerender(); });
-  }
-
-  /** 记历史（统一入口，避免漏掉 afterHistoryChange） */
-  function recHistory(kind, nodes) {
-    FX.store.recordHistory(MAP.id, kind, nodes);
-    afterHistoryChange();
-  }
-
-  /* ---------- 绑定 local/ 目录 ---------- */
-
-  /** 横幅被用户关掉的状态。只活这一次会话：刷新后没绑还是照样提示。 */
-  var bindBannerDismissed = false;
-
-  /** 一次性提示，过 ms 毫秒自己收掉（默认 4 秒）。 */
-  var noticeTimer = 0;
-  function flashNotice(msg, ms) {
-    notice = msg;
-    if (noticeTimer) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(function () {
-      noticeTimer = 0;
-      if (notice !== msg) return;
-      notice = '';
-      rerender();
-    }, ms || 4000);
-  }
-
-  /** 绑定 / 重新授权 local/ 目录。**必须在用户手势里调用**（会弹系统目录选择框） */
-  function bindLocalDir() {
-    if (!FX.historyFile) return;
-    FX.historyFile.bind().then(function (ok) {
-      if (ok) flashNotice('✓ 已绑定 local/ 目录，历史会自动写进 history.local.js');
-      else notice = '没有绑定成功：' + (FX.historyFile.status().error || '已取消');
-      rerender();
-    });
-  }
-
-  /** 顶端横幅：没绑定（或绑定过但权限失效）时提示，自带绑定按钮。 */
-  function renderBindBanner() {
-    var host = doc.getElementById('fx-bind-banner');
-    if (!host || !FX.historyFile || !FX.historyFile.bannerFor) return;
-    var info = FX.historyFile.bannerFor(FX.historyFile.status());
-    host.innerHTML = '';
-    if (!info.show || bindBannerDismissed) { host.style.display = 'none'; return; }
-    host.style.display = '';
-    host.appendChild(h('span', { class: 'fx-banner-text', text: info.text }));
-    host.appendChild(h('button', {
-      class: 'fx-btn fx-btn-primary', text: info.actionText,
-      title: '要在当前这个页面里点才会弹目录选择框；选 local/ 目录即可',
-      onclick: bindLocalDir
-    }));
-    host.appendChild(h('button', {
-      class: 'fx-btn fx-banner-close', text: '关闭',
-      title: '只是这次会话不再提示（刷新后还会出现），不会解除绑定、也不影响「导出」',
-      onclick: function () {
-        if (!confirm('关闭这条提示？\n\n没绑定目录的话，本次会话新产生的路线历史在关闭 / 刷新页面后会丢，' +
-                     '要么手动「导出 history.local.js」，要么在「历史管理」里绑定目录。')) return;
-        bindBannerDismissed = true;
-        rerender();
-      }
-    }));
   }
 
   /** 地图左下角那个方框：本地图的手动 / 自动两条历史各一行，有记录的那行可以点着载回地图 */
@@ -413,46 +346,8 @@
     (root.FX_MAPS || []).forEach(function (m) { maps[m.id] = m; });
     var list = FX.store.historyList();
 
-    host.appendChild(h('div', { class: 'fx-sum-line fx-sum-big', text: '路线历史（存在 local/history.local.js，不联网）' }));
+    host.appendChild(h('div', { class: 'fx-sum-line fx-sum-big', text: '路线历史（存在浏览器本地缓存，按地图分开，不联网）' }));
 
-    // 保存去向：默认手动导出；Chrome/Edge 上可以绑定 local/ 目录改成自动写
-    if (FX.historyFile) {
-      var hs = FX.historyFile.status();
-      var save = h('div', { class: 'fx-hist-save' });
-      var line = h('div', { class: 'fx-muted' });
-      line.appendChild(h('span', { text: '保存到 ' }));
-      line.appendChild(h('b', { text: 'local/history.local.js' }));
-      line.appendChild(h('span', { text: hs.bound
-        ? '（已绑定目录「' + hs.dirName + '」，' + (hs.needsPermission ? '需要重新授权' : '历史改动会自动写进去') + '）'
-        : '（未绑定目录：改完点「导出」下载，再覆盖到 local/ 下）' }));
-      if (hs.dirty) line.appendChild(h('span', { class: 'fx-warn', text: '　⚠ 本次会话有改动还没写进文件' }));
-      if (hs.bound && hs.needsPermission) line.appendChild(h('span', { class: 'fx-warn', text: '　⚠ 请点「重新绑定」再授权一次' }));
-      if (hs.error) line.appendChild(h('span', { class: 'fx-warn', text: '　（' + hs.error + '）' }));
-      save.appendChild(line);
-
-      var acts = h('div', { class: 'fx-row' });
-      acts.appendChild(h('button', { class: 'fx-btn', text: '导出 history.local.js', onclick: function () {
-        FX.store.exportHistory();
-        FX.historyFile.markSaved();
-        notice = '已下载 history.local.js，覆盖到 local/ 下即可';
-        rerender();
-      } }));
-      if (hs.supported) {
-        acts.appendChild(h('button', { class: 'fx-btn fx-btn-primary',
-          text: hs.bound ? '重新绑定 local/ 目录' : '绑定 local/ 目录（自动保存）',
-          title: '选一次 local/ 目录，之后每次历史变化都自动写 history.local.js',
-          onclick: bindLocalDir }));
-        if (hs.bound) {
-          acts.appendChild(h('button', { class: 'fx-btn', text: '解除绑定', onclick: function () {
-            FX.historyFile.unbind().then(function () { notice = '已解除绑定，改回手动导出'; rerender(); });
-          } }));
-        }
-      } else {
-        acts.appendChild(h('span', { class: 'fx-muted', text: '（这个浏览器不支持目录绑定，用「导出」即可）' }));
-      }
-      save.appendChild(acts);
-      host.appendChild(save);
-    }
     if (!list.length) {
       host.appendChild(h('div', { class: 'fx-empty', text: '还没有任何历史。在地图上点节点走出路线，或直接点「路线对比 / 覆盖规划」里的某一行，就会记下来。' }));
       return;
@@ -485,7 +380,6 @@
             onclick: function () {
               if (!confirm('删除「' + name + '」的「' + label + '」历史？')) return;
               FX.store.deleteHistory(item.mapId, kind);
-              afterHistoryChange();
               rerender();
             } }),
           idx === 0 ? h('button', { class: 'fx-btn', text: '清空本图', style: 'margin-left:6px',
@@ -493,7 +387,6 @@
             onclick: function () {
               if (!confirm('清空「' + name + '」的全部路线历史？')) return;
               FX.store.clearHistory(item.mapId);
-              afterHistoryChange();
               rerender();
             } }) : null
         ]));
@@ -863,7 +756,7 @@
                            S.selectedRouteKey = FX.graph.routeKey(routeNodes);
                            S.assign = r.auto && r.auto.ok ? r.auto.assign.slice() : [];
                            // 直接点程序配好的路线 = 自动路线
-                           recHistory('auto', routeNodes);
+                           FX.store.recordHistory(MAP.id, 'auto', routeNodes);
                            FX.store.save(); rerender();
                          } });
       tr.appendChild(h('td', { class: 'fx-route-path', text: r.nodes.join('→') }));
@@ -1156,7 +1049,7 @@
                            routeNodes = r.run.nodes.slice();
                            S.selectedRouteKey = FX.graph.routeKey(routeNodes);
                            S.assign = r.assign ? r.assign.slice() : [];
-                           recHistory('auto', routeNodes);
+                           FX.store.recordHistory(MAP.id, 'auto', routeNodes);
                            FX.store.save(); rerender();
                          } });
       tr.appendChild(h('td', { text: '第' + (i + 1) + '趟' }));
@@ -1217,9 +1110,6 @@
     var nb = doc.getElementById('fx-notice');
     nb.textContent = notice || '';
     nb.style.display = notice ? 'block' : 'none';
-
-    // 顶端横幅（未绑定 / 需重新授权时才出现）
-    renderBindBanner();
 
     // 地图选择
     var ms = doc.getElementById('fx-map-select');
@@ -1311,19 +1201,6 @@
     }
     if (!S.fleets.length) FX.store.addFleet();
 
-    /* 历史的正式归宿是 local/history.local.js，浏览器草稿里那份只是会话内的临时副本 */
-    root.addEventListener('pagehide', function (e) {
-      if (e && e.persisted) return;
-      FX.store.dropHistoryDraft();
-    });
-
-    // 启动时恢复上次绑定的 local/ 目录（只查权限、不弹窗），能写就顺手同步一次
-    if (FX.historyFile) {
-      if (FX.store.historyFromDraft()) FX.historyFile.markDirty();
-      FX.historyFile.restore().then(function (ok) { if (ok) return FX.historyFile.autoSave(); })
-        .then(function () { rerender(); });
-    }
-
     var mapStage = doc.getElementById('fx-map');
     if (mapStage) {
       mapStage.addEventListener('mouseleave', function () { renderNodeCard(null); });
@@ -1360,7 +1237,7 @@
     doc.getElementById('fx-undo').onclick = function () {
       if (routeNodes.length > 1) {
         routeNodes.pop(); S.assign = []; S.selectedRouteKey = FX.graph.routeKey(routeNodes);
-        recHistory('manual', routeNodes);
+        FX.store.recordHistory(MAP.id, 'manual', routeNodes);
         FX.store.save(); rerender();
       }
     };
@@ -1418,8 +1295,7 @@
     ['FX.fleetUi',    'app/fleet-ui.js'],
     ['FX_LOCAL_SHIPS',  'local/ships.local.js',  true],
     ['FX_LOCAL_FLEETS', 'local/fleets.local.js', true],
-    ['FX_HISTORY',      'local/history.local.js', true],
-    ['FX.historyFile',  'app/history-file.js']
+    ['FX_HISTORY',      'local/history.local.js', true]   // 可选：仅用于首次切回浏览器缓存时一次性迁移旧文件
   ];
 
   /** 支持 'FX_SHIPS' 和 'FX.conditions' 两种写法 */
