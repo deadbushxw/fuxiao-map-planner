@@ -9,6 +9,7 @@ window.FX_MAP_FILES = [
   "luoxiafengying.js",
   "dianyingdazuozhan.js",
   "yueguangxiaodetonghua.js",
-  "huohuozhiye.js"
+  "huohuozhiye.js",
+  "shuichengmeiying.js"
   // "next-event.js",
 ];

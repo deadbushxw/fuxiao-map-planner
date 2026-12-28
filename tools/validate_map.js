@@ -3,7 +3,8 @@
  *
  * 校验项:
  *   1. 所有 next.to 都必须是已定义的节点
- *   2. 不允许双向边 (A->B 与 B->A 同时存在)
+ *   2. 双向边检查：A->B 与 B->A 默认不允许；只有一对反向边的条件合并后必定矛盾
+ *      （例如水城魅影 C↔D 的 列加杜<1 / ≥1）才放行 —— 同舰队不可能来回横跳
  *   3. 从 start 出发所有节点可达
  *   4. 终点节点 next 必须为空; 非终点必须非空
  *      —— 普通战斗点 / 补给点做终点时要在数据里写 terminal: true 明确确认，
@@ -23,6 +24,7 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const graph = require(path.join(root, 'app', 'graph.js'));
+const conditions = require(path.join(root, 'app', 'conditions.js'));
 global.window = {};
 require(path.join(root, 'data', 'maps', 'index.js'));
 for (const f of global.window.FX_MAP_FILES) {
@@ -51,10 +53,24 @@ for (const [id, n] of Object.entries(N)) {
 if (!errors) console.log(`  OK (${edges.length} 条边)`);
 
 console.log('--- 2. 双向边检查 ---');
-const set = new Set(edges.map(([a, b]) => `${a}>${b}`));
-let bi = 0;
-for (const [a, b] of edges) if (set.has(`${b}>${a}`)) { err(`双向边: ${a} <-> ${b}`); bi++; }
-if (!bi) console.log('  OK (无双向边)');
+const byDir = {};
+for (const [a, b, e] of edges) (byDir[`${a}>${b}`] = byDir[`${a}>${b}`] || []).push(e);
+let bi = 0, exclusivePairs = 0;
+for (const key of Object.keys(byDir)) {
+  const a = key.slice(0, key.indexOf('>')), b = key.slice(key.indexOf('>') + 1);
+  if (a === b) { err(`自环边: ${a} -> ${b}`); bi++; continue; }
+  if (a > b) continue;                      // 每对无序节点只查一次
+  const fwd = byDir[`${a}>${b}`], rev = byDir[`${b}>${a}`];
+  if (!rev) continue;
+  let allExclusive = true;
+  for (const ea of fwd) for (const eb of rev) {
+    const together = (ea.cond || []).concat(eb.cond || []);
+    if (!conditions.analyze(together).conflicts.length) allExclusive = false;
+  }
+  if (allExclusive) exclusivePairs++;
+  else { err(`条件不互斥的双向边: ${a} <-> ${b}（两条反向边的条件可能同时成立）`); bi++; }
+}
+if (!bi) console.log(exclusivePairs ? `  OK (${exclusivePairs} 对条件互斥的反向边，不会来回横跳)` : '  OK (无双向边)');
 
 console.log('--- 3. 可达性 ---');
 const seen = new Set([map.start]);
@@ -155,7 +171,19 @@ const paths = [];
   const outs = N[cur].next || [];
   if (outs.length === 0) { paths.push(acc.slice()); return; }
   for (const e of outs) {
-    if (acc.includes(e.to)) { warn(`检测到环: ${acc.join('->')}->${e.to}, 已跳过该分支`); continue; }
+    const at = acc.indexOf(e.to);
+    if (at >= 0) {
+      // 环上条件互相矛盾 = 同编队不可能沿这个方向绕回来，不算可疑漏边（如水城魅影 C↔D）。
+      // 只有无法证明互斥的环才警告。
+      const cycleConds = (e.cond || []).slice();
+      for (let k = at; k + 1 < acc.length; k++) {
+        const ce = (N[acc[k]].next || []).find(x => x.to === acc[k + 1]);
+        if (ce) for (const c of (ce.cond || [])) cycleConds.push(c);
+      }
+      if (conditions.analyze(cycleConds).conflicts.length === 0)
+        warn(`条件不互斥的环: ${acc.slice(at).concat(e.to).join('->')}, 已跳过该分支`);
+      continue;
+    }
     acc.push(e.to); dfs(e.to, acc); acc.pop();
   }
 })(map.start, [map.start]);

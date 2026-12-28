@@ -12,6 +12,8 @@
  *   均速值 = 两队全部舰灵航速的算术平均
  *   索敌值 = 两队全部舰灵索敌值之和
  *   两者只要有一个舰灵没录 speed/scout，就判为"未知"，而不是判为不满足。
+ *   舰种条件的 key 可以用全角顿号「、」并列多个舰种（水城魅影 P 点「轻巡、雷巡」），
+ *   此时取这些舰种的合计数量：轻巡 1 + 雷巡 1 就算 2，不要求每个舰种都达到阈值。
  */
 (function (root, factory) {
   var api = factory();
@@ -65,6 +67,11 @@
   var REAL_STEP = 0.01;
   var round2 = function (v) { return Math.round(v * 100) / 100; };
   function isRealDim(cond) { return dimKey(cond) === '舰队|均速|'; }
+  /** 「舰种」条件里的舰种列表；普通单项 key 也走这里统一处理。 */
+  function typeKeys(key) {
+    return String(key || '').split('、').map(function (s) { return s.trim(); })
+      .filter(function (s) { return s.length > 0; });
+  }
 
   /** 单条条件允许的取值区间（闭区间） */
   function rangeOf(cond) {
@@ -137,7 +144,10 @@
     var k = cond.key;
     switch (cond.kind) {
       case '舰种':
-        return { known: true, value: (cond.scope === '旗舰' ? ctx.flagshipTypeCount[k] : ctx.typeCount[k]) || 0 };
+        var counts = cond.scope === '旗舰' ? ctx.flagshipTypeCount : ctx.typeCount;
+        var total = 0;
+        typeKeys(k).forEach(function (t) { total += counts[t] || 0; });
+        return { known: true, value: total };
       case '阵营':
         return { known: true, value: (cond.scope === '旗舰' ? ctx.flagshipFactionCount[k] : ctx.factionCount[k]) || 0 };
       case '舰灵数':
@@ -261,6 +271,7 @@
   return {
     DOMAIN: DOMAIN, OP_LABEL: OP_LABEL, OP_ALIAS: OP_ALIAS, normOp: normOp,
     dimKey: dimKey, domainOf: domainOf, rangeOf: rangeOf, opOK: opOK, isRealDim: isRealDim,
+    typeKeys: typeKeys,
     dimMeta: dimMeta, dimLabel: dimLabel, valueOfDim: valueOfDim, rangeVerdict: rangeVerdict,
     dimHops: dimHops,
     buildContext: buildContext, valueOf: valueOf, evaluate: evaluate,

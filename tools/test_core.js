@@ -61,6 +61,21 @@ const overridden = cond.buildContext({ teams: [{ ships: ['s1'] }], avgSpeed: 30,
 eq(overridden.avgSpeed, 30, '手动指定的均速覆盖自动计算');
 eq(cond.evaluate(C('舰队', '索敌', null, '>=', 800), overridden), 'pass', '手动索敌 900 满足「索敌≥800」');
 
+// 多舰种合计（水城魅影 P）：「轻巡、雷巡」按两类之和判定，不是只认第一个舰种，也不要求每类各达标。
+const bothTypes = Object.assign({}, ctx, { typeCount: { 轻巡: 1, 雷巡: 1, 驱逐: 2 } });
+const bothTypesCond = C('舰队', '舰种', '轻巡、雷巡', '≥', 2);
+eq(cond.typeKeys('轻巡、雷巡'), ['轻巡', '雷巡'], 'typeKeys 按顿号拆出多个舰种');
+eq(cond.typeKeys('航母'), ['航母'], 'typeKeys 对单项 key 返回单项');
+eq(cond.typeKeys(''), [], 'typeKeys 对空 key 返回空数组');
+eq(cond.evaluate(bothTypesCond, bothTypes), 'pass', '轻巡 1 + 雷巡 1 = 2，满足「轻巡、雷巡数量≥2」');
+eq(cond.evaluate(Object.assign({}, bothTypesCond, { op: '<' }), bothTypes), 'fail', '合计 2 不满足「轻巡、雷巡数量<2」');
+eq(cond.evaluate(bothTypesCond, Object.assign({}, ctx, { typeCount: { 轻巡: 2 } })), 'pass', '只有轻巡 2 艘也算两类合计 ≥2');
+eq(cond.evaluate(bothTypesCond, Object.assign({}, ctx, { typeCount: { 轻巡: 1, 雷巡: 0 } })), 'fail', '合计只有 1 艘时仍不达标');
+eq(cond.valueOfDim('舰队|舰种|轻巡、雷巡', bothTypes), { known: true, value: 2 }, 'valueOfDim 对多舰种维度返回合计');
+eq(cond.dimLabel('舰队|舰种|轻巡、雷巡'), '舰队中 轻巡、雷巡', 'dimLabel 保留多舰种列表');
+eq(cond.analyze([bothTypesCond, Object.assign({}, bothTypesCond, { op: '<' })]).conflicts.length, 1,
+   '多舰种合计维度也参与同维度的冲突检测');
+
 // ---------- 2. 冲突检测 ----------
 console.log('\n[2] 条件冲突检测');
 const ok = cond.analyze([C('舰队', '舰种', '航母', '<', 3), C('舰队', '舰种', '重巡', '<', 3), C('舰队', '舰种', '驱逐', '>=', 4)]);
@@ -421,6 +436,70 @@ eq(hhzy.nodes.N.goldDrops.map(d => d.name + '/' + d.shipClass + '/' + d.up), ['�
 eq(hhzy.nodes.Q.goldDrops[0].faction + '/' + hhzy.nodes.Q.goldDrops[0].shipType, '列加杜/重巡', '波拉国籍舰种逐字 = 列加杜 / 重巡');
 eq(hhzy.nodes.N.goldDrops[0].faction + '/' + hhzy.nodes.N.goldDrops[0].shipType, '洛蒙瑞亚/战列', '厌战国籍舰种逐字 = 洛蒙瑞亚 / 战列');
 
+
+// 「水城魅影 / 地狱EX」: 20 节点 / 30 边 / 30 条简单路线；C↔D 是条件互斥的反向边，P 用多舰种合计
+const shui = global.window.FX_MAPS.find(m => m.id === 'shuichengmeiying-dex');
+eq(!!shui, true, '水城魅影已注册');
+eq(Object.keys(shui.nodes).length, 20, '水城魅影 20 个节点（START + A~S）');
+eq(shui.screen, { w: 2316, h: 1080 }, '水城魅影按手机横屏 2316x1080 记录坐标');
+eq(shui.levelRequirement, 35, '水城魅影等级需求 Lv.35');
+let shuiEdgeCount = 0;
+Object.keys(shui.nodes).forEach(id => { shuiEdgeCount += (shui.nodes[id].next || []).length; });
+eq(shuiEdgeCount, 30, '水城魅影 30 条有向边');
+const shuiRoutes = graph.enumerateRoutes(shui);
+eq(shuiRoutes.length, 30, '水城魅影有限枚举出 30 条简单路线');
+const shuiTerm = {};
+shuiRoutes.forEach(r => { const t = r[r.length - 1]; shuiTerm[t] = (shuiTerm[t] || 0) + 1; });
+eq(Object.keys(shuiTerm).sort().map(k => k + '=' + shuiTerm[k]), ['R=15', 'S=15'], '水城魅影终点分布 R=15 S=15');
+const shuiBattleDist = {};
+shuiRoutes.forEach(r => { const n = graph.analyzeRoute(shui, r).battles.length; shuiBattleDist[n] = (shuiBattleDist[n] || 0) + 1; });
+eq(shuiBattleDist, { 5: 6, 6: 21, 7: 3 }, '水城魅影简单路线的战斗数分布 5战×6 / 6战×21 / 7战×3');
+eq(shuiRoutes.some(r => r.join('>') === 'START>B>D>C>G>K>O>R'), true, '经 D→C 的条件反向边可以组成简单路线 B→D→C→G');
+
+// C↔D 是游戏真实存在的两点条件分流（同一舰队不可能同时满足，所以不会来回横跳）。
+const shuiCD = graph.edgeBetween(shui, 'C', 'D'), shuiDC = graph.edgeBetween(shui, 'D', 'C');
+eq(!!shuiCD && !!shuiDC, true, '水城魅影 C→D 与 D→C 两个方向的面板行都保留');
+eq(shuiCD.cond[0].kind + '/' + shuiCD.cond[0].key, '阵营/列加杜', 'C→D 条件维度 = 列加杜');
+eq([shuiCD.cond[0].op, shuiCD.cond[0].n, shuiDC.cond[0].op, shuiDC.cond[0].n], ['<', 1, '≥', 1], 'C→D 要求列加杜<1，D→C 要求列加杜≥1');
+eq(cond.analyze(shuiCD.cond.concat(shuiDC.cond)).conflicts.length, 1, '水城魅影 C↔D 两条反向边条件合取后必冲突');
+eq(graph.edgeBetween(shui, 'C', 'G').cond[0].n, 1, 'C→G 要求至少 1 个列加杜');
+eq(graph.edgeBetween(shui, 'D', 'H').cond[0].op, '<', 'D→H 要求没有列加杜');
+
+// P 的「舰队中任意包含 轻巡、雷巡数量≥2」是一句条件，按两类合计（轻巡 1 + 雷巡 1 就满足）。
+const shuiPQ = graph.edgeBetween(shui, 'P', 'Q'), shuiPS = graph.edgeBetween(shui, 'P', 'S');
+eq(shuiPQ.raw, '舰队中任意包含 轻巡、雷巡数量≥2', 'P→Q 面板原文含「轻巡、雷巡」');
+eq(shuiPQ.cond.length, 1, 'P→Q 的合计条件是一条谓词，不是要求两类各 ≥2 的 AND');
+eq([shuiPQ.cond[0].kind, shuiPQ.cond[0].key, shuiPQ.cond[0].op, shuiPQ.cond[0].n], ['舰种', '轻巡、雷巡', '≥', 2], 'P→Q 编码为 kind=舰种、key=轻巡、雷巡、op=≥、n=2');
+eq([shuiPS.cond[0].key, shuiPS.cond[0].op, shuiPS.cond[0].n], ['轻巡、雷巡', '<', 2], 'P→S 是同一个多舰种维度 <2');
+eq(cond.evaluate(shuiPQ.cond[0], bothTypes), 'pass', '轻巡 1 + 雷巡 1 走 P→Q');
+eq(cond.evaluate(shuiPS.cond[0], bothTypes), 'fail', '轻巡 1 + 雷巡 1 不走 P→S');
+eq(cond.evaluate(shuiPS.cond[0], Object.assign({}, ctx, { typeCount: { 重巡: 3 } })), 'pass', '没有轻巡/雷巡（合计 0）走 P→S');
+
+// 均速阈值的三个岔口（B/F/J）以及补给点种类。
+eq(['B>D', 'B>F', 'F>H', 'F>J', 'J>L', 'J>N'].map(k => { const a = k.split('>'); const e = graph.edgeBetween(shui, a[0], a[1]); return e.raw; }),
+   ['舰队均速值<34', '舰队均速值≥34', '舰队均速值<35', '舰队均速值≥35', '舰队均速值<36', '舰队均速值≥36'], 'B/F/J 的六个均速阈值逐条对上');
+eq(graph.supplyKind(shui.nodes.G) + '/' + shui.nodes.G.icon, 'heal/heart', 'G 是绿色爱心回血点');
+eq(graph.supplyKind(shui.nodes.Q) + '/' + shui.nodes.Q.icon, 'fuel/can', 'Q 是绿色油罐油点');
+eq(graph.isFuelPoint(shui.nodes.G), false, '回血点 G 不算油点');
+eq(graph.isFuelPoint(shui.nodes.Q), true, '油点 Q 参与返油');
+const shuiQRoute = graph.analyzeRoute(shui, ['START', 'A', 'E', 'G', 'K', 'O', 'Q', 'R']);
+eq(shuiQRoute.battles, ['A', 'E', 'K', 'O', 'R'], '经 G、Q 的路线 5 战（两个补给点都不算战斗）');
+eq(shuiQRoute.oilPoints.map(o => o.node + '@' + o.afterBattle + '<' + o.basisNode), ['Q@4<O'], 'G 不返油，Q 是第 4 战后的油点、基准 O');
+eq(shuiQRoute.ammoPoints.length, 0, '水城魅影没有弹药点');
+const shuiNoFuel = graph.analyzeRoute(shui, ['START', 'A', 'C', 'G', 'K', 'O', 'R']);
+eq(shuiNoFuel.oilPoints.length, 0, '只经过回血点 G 不产生返油');
+
+// 两个终点 BOSS R/S：各只有一个红标敌人，装甲重甲；两个金色掉落均已点开头像核对。
+eq(shui.nodes.R.bosses.map(b => b.type + '×' + b.count + '(' + b.armor + ')'), ['航战×1(重甲)'], 'R = 航战×1、重甲');
+eq(shui.nodes.S.bosses.map(b => b.type + '×' + b.count + '(' + b.armor + ')'), ['装母×1(重甲)'], 'S = 装母×1、重甲');
+eq(graph.armorText(shui.nodes.R), '重甲', 'R 装甲显示 = 重甲');
+eq(graph.armorText(shui.nodes.S), '重甲', 'S 装甲显示 = 重甲');
+eq(graph.bossTotal(shui.nodes.R), 1, 'R 只有 1 个 BOSS');
+eq(graph.bossTotal(shui.nodes.S), 1, 'S 只有 1 个 BOSS');
+eq(shui.nodes.R.goldDrops.map(d => [d.name, d.faction, d.shipType, d.shipClass, d.up].join('/')), ['天鹰/列加杜/航母/天鹰级/true'], 'R 唯一金色掉落 = 天鹰（列加杜/航母/天鹰级/掉落UP）');
+eq(shui.nodes.S.goldDrops.map(d => [d.name, d.faction, d.shipType, d.shipClass, d.up].join('/')), ['朱塞佩·加里波第/列加杜/轻巡/阿布鲁奇公爵级/true'], 'S 唯一金色掉落 = 朱塞佩·加里波第（列加杜/轻巡/阿布鲁奇公爵级/掉落UP）');
+eq((shui.nodes.R.otherDropsGold || []).concat(shui.nodes.S.otherDropsGold || []).length, 0, 'R/S 没有额外金色非 UP 掉落');
+
 // 所有地图的节点坐标都必须落在各自 screen 记录的画面内（换设备分辨率时最容易错的地方）
 const outOfScreen = [];
 global.window.FX_MAPS.forEach(m => {
@@ -708,6 +787,31 @@ const badOps = [], badKinds = [], badKeys = [];
 eq(badOps, [], '所有地图数据的运算符都能被求值器识别（含全角 ≥）');
 eq(badKinds, [], '所有地图数据的 kind 都被支持');
 eq(badKeys, [], '所有地图的舰种/阵营条件都带 key');
+
+// 多舰种 key 用顿号拆开后，每一项都必须是游戏里真实存在的舰种；不能把顿号写错或混入整句原文。
+const badShipKeys = [];
+(global.window.FX_MAPS || []).forEach(m => Object.keys(m.nodes).forEach(id => {
+  (m.nodes[id].next || []).forEach(e => (e.cond || []).forEach(c => {
+    if (c.kind !== '舰种') return;
+    cond.typeKeys(c.key).forEach(t => {
+      if (global.window.FX_SHIP_TYPES.indexOf(t) < 0) badShipKeys.push(`${m.id}/${id}->${e.to} ${t}`);
+    });
+  }));
+}));
+eq(badShipKeys, [], '所有地图的舰种条件（含多舰种并列）拆出的每一项都在舰种表里');
+
+// 反向边只有在两条边的条件合取必冲突时才允许（水城魅影 C↔D）；否则同一舰队可能来回横跳。
+const badReverse = [];
+(global.window.FX_MAPS || []).forEach(m => Object.keys(m.nodes).forEach(id => {
+  (m.nodes[id].next || []).forEach(e => {
+    if (id === e.to) { badReverse.push(`${m.id}/${id} 自环`); return; }
+    if (id > e.to) return;
+    const rev = (m.nodes[e.to].next || []).find(x => x.to === id);
+    if (rev && !cond.analyze((e.cond || []).concat(rev.cond || [])).conflicts.length)
+      badReverse.push(`${m.id}/${id}<->${e.to}`);
+  });
+}));
+eq(badReverse, [], '所有地图的反向边要么不存在，要么两侧条件互斥');
 
 // 弹药点 effect 的契约：弹量写 effect.n（≥1 的整数，缺省 1），旧写法 delta 兼容但不能再错
 const badAmmo = [];
