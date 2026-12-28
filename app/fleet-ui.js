@@ -1,4 +1,4 @@
-/* 编队 + 舰灵库 编辑界面
+/* 编队 + 舰灵库 编辑界面（海军船坞战术面板版）
  *
  * 舰灵: 舰名 / 油耗 / 舰种 / 国籍 必填；航速、索敌可选（不填则"均速值/索敌值"类条件判为未知）。
  * 编队: 两个队伍，每队 2~6 个舰灵，列表第一个位置即旗舰；整体标一个强队（boss 强制强队出战）。
@@ -154,9 +154,6 @@
   var libView = freshView();
 
   function libRowsHtml(state, onChange) {
-    var shipMap = FX.store.shipMap();
-    var recent = {};
-    (state.recent || []).forEach(function (id, i) { recent[id] = i; });
     var list = state.ships.filter(function (s) { return matchesView(s, libView); });
     var sorted = sortList(list, libView, null);
 
@@ -217,7 +214,7 @@
     var bar = h('div', { class: 'fx-row' }, [
       searchInput(libView.q, function (v) { libView.q = v; fillLibBody(host, state, onChange); }, '搜索舰名…'),
       h('span', { class: 'fx-muted', id: 'fx-lib-count' }),
-      h('button', { class: 'fx-btn', text: '+ 添加舰灵', onclick: function () {
+      h('button', { class: 'fx-btn fx-btn-primary', text: '+ 添加舰灵', onclick: function () {
         FX.store.addShip({ type: (root.FX_SHIP_TYPES || [])[0] }); onChange();
       } })
     ]);
@@ -241,13 +238,15 @@
     }));
     host.appendChild(bar);
 
-    host.appendChild(chipRow(root.FX_SHIP_TYPES || [], libView.types,
-      function () { fillLibBody(host, state, onChange); }, null, '舰种'));
-    host.appendChild(chipRow(root.FX_FACTION_LIST || [], libView.factions,
-      function () { fillLibBody(host, state, onChange); }, root.FX_FACTION_LABEL, '国籍'));
+    host.appendChild(h('div', { class: 'fx-filter-box' }, [
+      chipRow(root.FX_SHIP_TYPES || [], libView.types,
+        function () { fillLibBody(host, state, onChange); }, null, '舰种'),
+      chipRow(root.FX_FACTION_LIST || [], libView.factions,
+        function () { fillLibBody(host, state, onChange); }, root.FX_FACTION_LABEL, '国籍')
+    ]));
 
     if (!state.ships.length) {
-      host.appendChild(h('div', { class: 'fx-empty', text: '还没有舰灵。点「添加舰灵」开始录入，只有舰名/油耗/舰种/国籍是必填。' }));
+      host.appendChild(h('div', { class: 'fx-empty', text: '还没有舰灵。点「+ 添加舰灵」开始录入，只有舰名/油耗/舰种/国籍是必填。' }));
       return;
     }
 
@@ -276,7 +275,6 @@
   function fillPickerList(listEl, state, fleet, teamIdx, onChange) {
     if (!listEl) return;
     listEl.innerHTML = '';
-    var shipMap = FX.store.shipMap();
     var usage = FX.store.usageOf(fleet);
     var recent = {};
     (state.recent || []).forEach(function (id, i) { recent[id] = i; });
@@ -285,7 +283,7 @@
     var sorted = sortList(list, pickerView(), recent);
 
     if (!sorted.length) {
-      listEl.appendChild(h('div', { class: 'fx-muted', text: '没有匹配的舰灵。' }));
+      listEl.appendChild(h('div', { class: 'fx-muted', style: 'padding:8px', text: '没有匹配的舰灵。' }));
       return;
     }
     sorted.forEach(function (s) {
@@ -330,43 +328,53 @@
         picker.key = null; onChange();
       } })
     ]));
-    box.appendChild(chipRow(root.FX_SHIP_TYPES || [], picker.types, function () {
-      fillPickerList(box.querySelector('.fx-pick-list'), state, fleet, teamIdx, onChange);
-    }, null, '舰种'));
-    box.appendChild(chipRow(root.FX_FACTION_LIST || [], picker.factions, function () {
-      fillPickerList(box.querySelector('.fx-pick-list'), state, fleet, teamIdx, onChange);
-    }, root.FX_FACTION_LABEL, '国籍'));
+    box.appendChild(h('div', { class: 'fx-filter-box' }, [
+      chipRow(root.FX_SHIP_TYPES || [], picker.types, function () {
+        fillPickerList(box.querySelector('.fx-pick-list'), state, fleet, teamIdx, onChange);
+      }, null, '舰种'),
+      chipRow(root.FX_FACTION_LIST || [], picker.factions, function () {
+        fillPickerList(box.querySelector('.fx-pick-list'), state, fleet, teamIdx, onChange);
+      }, root.FX_FACTION_LABEL, '国籍')
+    ]));
     var listEl = h('div', { class: 'fx-pick-list', id: 'fx-pick-list' });
     box.appendChild(listEl);
     host.appendChild(box);
     fillPickerList(listEl, state, fleet, teamIdx, onChange);
   }
 
-  /* ================= 队伍 chips / 统计条 ================= */
+  /* ================= 队伍槽位卡片 / 两队合并战术遥测 ================= */
 
   function fillTeamChips(chipsEl, fleet, team, teamIdx, shipMap, usage, onChange) {
     if (!chipsEl) return;
     chipsEl.innerHTML = '';
     if (!team.ships.length) {
-      chipsEl.appendChild(h('span', { class: 'fx-muted', text: '空 —— 至少 2 个舰灵' }));
+      chipsEl.appendChild(h('span', { class: 'fx-muted', text: '空槽位 —— 请至少编入 2 艘舰灵' }));
       return;
     }
     team.ships.forEach(function (sid, si) {
       var s = shipMap[sid];
       if (!s) return;
-      chipsEl.appendChild(h('span', { class: 'fx-chip' }, [
-        si === 0 ? h('b', { class: 'fx-flag', text: '旗舰' }) : null,
-        s.fav ? h('span', { class: 'fx-pick-fav', text: '★' }) : null,
-        h('span', { text: s.name }),
-        h('span', { class: 'fx-muted', text: ' ' + s.type + '·油' + (s.oil === '' ? '?' : s.oil) }),
-        si > 0 ? h('button', {
-          class: 'fx-chip-btn', text: '↑', title: '设为旗舰（移到首位）',
-          onclick: function () { FX.store.setFlagship(fleet, teamIdx, sid); refreshTeamAndStats(fleet, S_ref, onChange); }
-        }) : null,
-        h('button', {
-          class: 'fx-chip-btn', text: '×', title: '移出该队',
-          onclick: function () { FX.store.removeShipFromTeam(fleet, teamIdx, sid); refreshTeamAndStats(fleet, S_ref, onChange); }
-        })
+      var subParts = [s.type || '?', '油' + (s.oil === '' ? '?' : s.oil)];
+      if (s.speed !== '' && s.speed !== undefined) subParts.push('速' + s.speed);
+      chipsEl.appendChild(h('div', { class: 'fx-chip' + (si === 0 ? ' is-flagship' : '') }, [
+        h('div', { class: 'fx-chip-main' }, [
+          h('div', { class: 'fx-chip-top' }, [
+            si === 0 ? h('b', { class: 'fx-flag', text: '旗舰' }) : null,
+            s.fav ? h('span', { class: 'fx-pick-fav', text: '★' }) : null,
+            h('span', { class: 'fx-chip-name', text: s.name, title: s.name })
+          ]),
+          h('div', { class: 'fx-chip-sub', text: subParts.join(' · ') })
+        ]),
+        h('div', { class: 'fx-chip-acts' }, [
+          si > 0 ? h('button', {
+            class: 'fx-chip-btn', text: '↑', title: '设为旗舰（移到首位）',
+            onclick: function () { FX.store.setFlagship(fleet, teamIdx, sid); refreshTeamAndStats(fleet, S_ref, onChange); }
+          }) : null,
+          h('button', {
+            class: 'fx-chip-btn', text: '×', title: '移出该队',
+            onclick: function () { FX.store.removeShipFromTeam(fleet, teamIdx, sid); refreshTeamAndStats(fleet, S_ref, onChange); }
+          })
+        ])
       ]));
     });
   }
@@ -379,26 +387,53 @@
     el.innerHTML = '';
     var ctx = FX.conditions.buildContext(fleet, shipMap);
 
-    // 一行：舰灵数 / 各舰种 / 各阵营 / 均速 / 索敌
-    var line = h('div', { class: 'fx-stats-line' });
-    line.appendChild(h('b', { text: '两队合并 ' }));
-    line.appendChild(h('span', { text: '舰灵 ' + ctx.shipCount }));
-    Object.keys(ctx.typeCount).forEach(function (t) {
-      line.appendChild(h('span', { text: '　' + t + ' ' + ctx.typeCount[t] }));
-    });
-    if (!Object.keys(ctx.typeCount).length) line.appendChild(h('span', { class: 'fx-muted', text: '　（还没有舰灵）' }));
-    line.appendChild(h('span', { class: 'fx-stats-sep', text: '│' }));
-    Object.keys(ctx.factionCount).forEach(function (f) {
-      line.appendChild(h('span', { text: '　' + (root.FX_FACTION_LABEL ? root.FX_FACTION_LABEL(f) : f) + ' ' + ctx.factionCount[f] }));
-    });
-    line.appendChild(h('span', { class: 'fx-stats-sep', text: '│' }));
-    line.appendChild(h('span', {
-      text: '均速 ' + (ctx.avgSpeed === null ? '未知' : (Math.round(ctx.avgSpeed * 100) / 100))
-    }));
-    line.appendChild(h('span', { text: '　索敌 ' + (ctx.scout === null ? '未知' : ctx.scout) }));
-    el.appendChild(line);
+    // 顶部三格战术遥测：两队合并舰灵数 / 均速 / 索敌
+    var avgKnown = ctx.avgSpeed !== null;
+    var scoutKnown = ctx.scout !== null;
+    el.appendChild(h('div', { class: 'fx-telemetry-kpis' }, [
+      h('div', { class: 'fx-tele-cell' }, [
+        h('span', { class: 'fx-tele-label', text: '合并舰灵' }),
+        h('span', { class: 'fx-tele-val', text: ctx.shipCount + ' 艘' })
+      ]),
+      h('div', { class: 'fx-tele-cell' }, [
+        h('span', { class: 'fx-tele-label', text: '均速' }),
+        h('span', {
+          class: 'fx-tele-val' + (avgKnown ? '' : ' is-unk'),
+          text: avgKnown ? String(Math.round(ctx.avgSpeed * 100) / 100) : '未知'
+        })
+      ]),
+      h('div', { class: 'fx-tele-cell' }, [
+        h('span', { class: 'fx-tele-label', text: '索敌' }),
+        h('span', {
+          class: 'fx-tele-val' + (scoutKnown ? '' : ' is-unk'),
+          text: scoutKnown ? String(ctx.scout) : '未知'
+        })
+      ])
+    ]));
 
-    // 当前路线条件对比
+    // 舰种与阵营构成徽标组
+    var tags = h('div', { class: 'fx-stats-tags' });
+    var tKeys = Object.keys(ctx.typeCount);
+    var fKeys = Object.keys(ctx.factionCount);
+    if (!tKeys.length && !fKeys.length) {
+      tags.appendChild(h('span', { class: 'fx-muted', text: '两队合并构成：尚未编入舰灵' }));
+    } else {
+      tKeys.forEach(function (t) {
+        tags.appendChild(h('span', { class: 'fx-stat-badge' }, [
+          h('span', { text: t }),
+          h('b', { text: String(ctx.typeCount[t]) })
+        ]));
+      });
+      fKeys.forEach(function (f) {
+        tags.appendChild(h('span', { class: 'fx-stat-badge is-fac' }, [
+          h('span', { text: root.FX_FACTION_LABEL ? root.FX_FACTION_LABEL(f) : f }),
+          h('b', { text: String(ctx.factionCount[f]) })
+        ]));
+      });
+    }
+    el.appendChild(tags);
+
+    // 当前路线条件实时对比
     // 每行是「按维度合并」后的结果，所以逐维回指到边（dimHops），行首标出这条条件是哪两个节点之间的。
     var conds = [];
     (routeConds || []).forEach(function (c) {
@@ -441,6 +476,13 @@
       fillTeamChips(doc.getElementById('fx-team-' + ti + '-chips'), fleet, team, ti, shipMap, usage, onChange);
       var c = doc.getElementById('fx-team-' + ti + '-count');
       if (c) c.textContent = team.ships.length + '/6';
+      var clr = doc.getElementById('fx-team-' + ti + '-clear');
+      if (clr) {
+        clr.disabled = team.ships.length === 0;
+        clr.title = team.ships.length
+          ? ('把 ' + (ti + 1) + '队里这 ' + team.ships.length + ' 个舰灵全部移除（另一队不受影响）')
+          : '这一队本来就是空的';
+      }
       var w = doc.getElementById('fx-team-' + ti + '-warn');
       if (w) w.style.display = team.ships.length < 2 ? '' : 'none';
       var pickBtn = doc.getElementById('fx-team-' + ti + '-pick');
@@ -455,9 +497,6 @@
   }
 
   /** 「手动指定」（舰队均速值 / 索敌值）改了就调这里。
-   *  以前这两个输入框只调 onChange(true)，而轻量路径只刷主视图的「路线汇总」、
-   *  不重跑 fillStats，于是本面板的「当前路线条件（两队合并判定）」和统计行的 均速/索敌
-   *  会一直停在旧值，要切页签/重选路线才更新。这里就地重画统计块补上这一段。
    *  只换 #fx-stats 子树、不重绘输入框，所以逐字输入时焦点和光标都不丢。 */
   function refreshLiveStats(fleet, onChange) {
     fillStats(doc.getElementById('fx-stats'), fleet, FX.store.shipMap(), currentRouteConds);
@@ -475,11 +514,13 @@
 
     if (!state.fleets.length) {
       host.appendChild(h('div', { class: 'fx-empty', text: '还没有编队。' }));
-      host.appendChild(h('button', { class: 'fx-btn fx-btn-primary', text: '+ 新建编队', onclick: function () {
-        var f = FX.store.addFleet();
-        state.selectedFleetId = f.id;
-        onChange();
-      } }));
+      host.appendChild(h('div', { class: 'fx-row', style: 'justify-content:center;margin-top:8px' }, [
+        h('button', { class: 'fx-btn fx-btn-primary', text: '+ 新建编队', onclick: function () {
+          var f = FX.store.addFleet();
+          state.selectedFleetId = f.id;
+          onChange();
+        } })
+      ]));
       return;
     }
 
@@ -489,8 +530,8 @@
     fleet.teams = fleet.teams || [{ ships: [] }, { ships: [] }];
     while (fleet.teams.length < 2) fleet.teams.push({ ships: [] });
 
-    // 编队选择
-    var bar = h('div', { class: 'fx-row' });
+    // 编队选择工具条
+    var bar = h('div', { class: 'fx-fleet-toolbar' });
     var sel = h('select', { onchange: function (e) { state.selectedFleetId = e.target.value; picker.key = null; onChange(); } });
     state.fleets.forEach(function (f) {
       var o = h('option', { value: f.id, text: f.name });
@@ -506,15 +547,13 @@
     } }));
     host.appendChild(bar);
 
-    host.appendChild(h('div', { class: 'fx-row' }, [
-      h('label', { class: 'fx-label', text: '编队名' }),
-      h('input', { class: 'fx-in', value: fleet.name, oninput: function (e) { fleet.name = e.target.value; onChange(true); } })
-    ]));
-
-    var strongBox = h('div', { class: 'fx-row' }, [h('label', { class: 'fx-label', text: '强队' })]);
+    // 编队名 + 强队设定双列网格
+    var strongRadios = [
+      h('span', { class: 'fx-muted', title: '自动分配时 BOSS 点强制由强队出战', text: '强队' })
+    ];
     [0, 1].forEach(function (i) {
       var id = 'strong' + i + '_' + fleet.id;
-      strongBox.appendChild(h('label', { class: 'fx-radio', for: id }, [
+      strongRadios.push(h('label', { class: 'fx-radio', for: id, title: '设 ' + (i + 1) + ' 队为强队（BOSS 点强制强队出战）' }, [
         h('input', {
           type: 'radio', id: id, name: 'strong-' + fleet.id,
           checked: fleet.strongTeam === i ? 'checked' : null,
@@ -523,25 +562,37 @@
         h('span', { text: (i + 1) + '队' })
       ]));
     });
-    strongBox.appendChild(h('span', { class: 'fx-muted', text: '（自动分配时 boss 点强制强队出战）' }));
-    host.appendChild(strongBox);
+    host.appendChild(h('div', { class: 'fx-fleet-meta-grid' }, [
+      h('div', { class: 'fx-row', style: 'margin:0;flex-wrap:nowrap' }, [
+        h('label', { class: 'fx-muted', text: '名称' }),
+        h('input', {
+          class: 'fx-in', style: 'flex:1 1 auto;min-width:80px', value: fleet.name,
+          oninput: function (e) { fleet.name = e.target.value; onChange(true); }
+        })
+      ]),
+      h('div', { class: 'fx-row', style: 'margin:0;flex-wrap:nowrap' }, strongRadios)
+    ]));
 
     // 统计条 + 条件实时对比
     var stats = h('div', { class: 'fx-stats', id: 'fx-stats' });
     host.appendChild(stats);
 
-    // 两个队伍
+    // 两个队伍甲板卡片
     var shipMap = FX.store.shipMap();
     fleet.teams.forEach(function (team, ti) {
       team.ships = team.ships || [];
-      var box = h('div', { class: 'fx-team' });
+      var isStrong = (fleet.strongTeam === ti);
+      var isPickerOpen = (picker.key === pickerKey(fleet, ti));
+      var box = h('div', { class: 'fx-team' + (isStrong ? ' is-strong-team' : '') });
       box.appendChild(h('div', { class: 'fx-team-head' }, [
-        h('span', { class: 'fx-team-title' + (fleet.strongTeam === ti ? ' is-strong' : ''),
-                    text: (ti + 1) + '队' + (fleet.strongTeam === ti ? '（强）' : '') }),
-        h('span', { class: 'fx-muted', text: '旗舰 = 列表第一位' }),
-        // 右侧：人数 + 一键清空这一队（只清本队，另一队和编队本身都不动）
+        h('span', { class: 'fx-team-title' + (isStrong ? ' is-strong' : '') }, [
+          h('span', { text: (ti + 1) + '队' }),
+          isStrong ? h('span', { class: 'fx-strong-badge', title: '自动分配时 BOSS 点强制由强队出战', text: '强队' }) : null,
+          h('span', { class: 'fx-muted', style: 'font-weight:400;font-size:11px', text: '首位即旗舰' })
+        ]),
+        // 右侧：人数徽标 + 一键清空这一队（只清本队，另一队和编队本身都不动）
         h('span', { class: 'fx-team-right' }, [
-          h('span', { class: 'fx-muted', id: 'fx-team-' + ti + '-count', text: team.ships.length + '/6' }),
+          h('span', { class: 'fx-team-count-pill', id: 'fx-team-' + ti + '-count', text: team.ships.length + '/6' }),
           h('button', {
             class: 'fx-chip-btn fx-team-clear', id: 'fx-team-' + ti + '-clear', text: '清空',
             disabled: team.ships.length ? null : 'disabled',
@@ -556,16 +607,16 @@
         ])
       ]));
       box.appendChild(h('div', { class: 'fx-chips', id: 'fx-team-' + ti + '-chips' }));
-      var actions = h('div', { class: 'fx-row' });
+      var actions = h('div', { class: 'fx-row', style: 'margin-bottom:2px' });
       var pickBtn = h('button', {
-        class: 'fx-btn', id: 'fx-team-' + ti + '-pick',
-        text: picker.key === pickerKey(fleet, ti) ? '选船面板已打开' : '+ 添加舰灵',
+        class: 'fx-btn' + (isPickerOpen ? ' on' : ''), id: 'fx-team-' + ti + '-pick',
+        text: isPickerOpen ? '收起选船面板' : '+ 添加舰灵',
         onclick: function () {
-          picker.key = (picker.key === pickerKey(fleet, ti)) ? null : pickerKey(fleet, ti);
+          picker.key = isPickerOpen ? null : pickerKey(fleet, ti);
           onChange();
         }
       });
-      if (team.ships.length >= 6) pickBtn.disabled = true;
+      if (team.ships.length >= 6 && !isPickerOpen) pickBtn.disabled = true;
       actions.appendChild(pickBtn);
       box.appendChild(actions);
       var warn = h('div', { class: 'fx-warn', id: 'fx-team-' + ti + '-warn', text: '⚠ 每队至少 2 个舰灵' });
@@ -573,28 +624,30 @@
       box.appendChild(warn);
       host.appendChild(box);
 
-      if (picker.key === pickerKey(fleet, ti)) {
+      if (isPickerOpen) {
         renderPicker(host, state, fleet, ti, onChange);
       }
     });
 
     host.appendChild(h('div', { class: 'fx-override' }, [
-      h('div', { class: 'fx-muted', text: '手动指定（留空则按舰灵的航速/索敌自动算）' }),
-      h('div', { class: 'fx-row' }, [
-        h('label', { class: 'fx-label', text: '舰队均速值' }),
-        h('input', {
-          class: 'fx-in fx-in-num', type: 'number',
-          value: fleet.avgSpeed === undefined ? '' : fleet.avgSpeed,
-          oninput: function (e) { fleet.avgSpeed = e.target.value; refreshLiveStats(fleet, onChange); }
-        })
-      ]),
-      h('div', { class: 'fx-row' }, [
-        h('label', { class: 'fx-label', text: '舰队索敌值' }),
-        h('input', {
-          class: 'fx-in fx-in-num', type: 'number',
-          value: fleet.scout === undefined ? '' : fleet.scout,
-          oninput: function (e) { fleet.scout = e.target.value; refreshLiveStats(fleet, onChange); }
-        })
+      h('div', { class: 'fx-muted', text: '手动指定（留空则按舰灵的航速 / 索敌自动算）' }),
+      h('div', { class: 'fx-override-grid' }, [
+        h('div', { class: 'fx-override-item' }, [
+          h('label', { class: 'fx-muted', text: '舰队均速值' }),
+          h('input', {
+            class: 'fx-in fx-in-num', type: 'number',
+            value: fleet.avgSpeed === undefined ? '' : fleet.avgSpeed,
+            oninput: function (e) { fleet.avgSpeed = e.target.value; refreshLiveStats(fleet, onChange); }
+          })
+        ]),
+        h('div', { class: 'fx-override-item' }, [
+          h('label', { class: 'fx-muted', text: '舰队索敌值' }),
+          h('input', {
+            class: 'fx-in fx-in-num', type: 'number',
+            value: fleet.scout === undefined ? '' : fleet.scout,
+            oninput: function (e) { fleet.scout = e.target.value; refreshLiveStats(fleet, onChange); }
+          })
+        ])
       ])
     ]));
 

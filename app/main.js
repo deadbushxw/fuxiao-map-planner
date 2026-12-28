@@ -1,15 +1,18 @@
-/* 主程序: 装配界面、路线交互、条件判定、油耗汇总、路线对比表 */
+/* 主程序: 装配界面、路线交互、海图情报卡、条件判定、油耗汇总、路线对比表与覆盖规划 */
 (function (root) {
   'use strict';
   var FX = root.FX;
   var doc = root.document;
   var h = FX.fleetUi.h;
 
-  var S = null;          // store.state
-  var MAP = null;        // 当前地图
-  var routeNodes = [];   // 当前路线
-  var notice = '';       // 一次性提示
+  var S = null;                // store.state
+  var MAP = null;              // 当前地图
+  var routeNodes = [];         // 当前路线
+  var notice = '';             // 一次性提示
   var libTab = 'fleet';
+  var hoveredNodeId = null;    // 当前悬停节点（驱动右上角战术情报卡）
+  var bottomCollapsed = false; // 底栏是否手动折叠
+  var routeCountCache = {};    // 按地图 id 缓存总航线条数
 
   /* ---------- 运行模式: 限时活动 / 档案 ----------
    * 地图数据一律按「限时活动」版本记录（含活动代币与金船掉落UP），见 README。
@@ -80,6 +83,192 @@
     };
   }
 
+  /* ---------- 海图左上角战术铭牌 & 右上角节点情报悬浮卡 ---------- */
+
+  function totalRoutesOf(map) {
+    if (!map) return 0;
+    if (routeCountCache[map.id] === undefined) {
+      routeCountCache[map.id] = FX.graph.enumerateRoutes(map).length;
+    }
+    return routeCountCache[map.id];
+  }
+
+  /** 海图左上角：仿游戏内「地狱EX | 活动名 + 等级需求 Lv.XX」战术铭牌 */
+  function renderMapHud() {
+    var host = doc.getElementById('fx-map-hud');
+    if (!host || !MAP) return;
+    host.innerHTML = '';
+    var sw = (MAP.screen && MAP.screen.w) || 1920;
+    var sh = (MAP.screen && MAP.screen.h) || 1080;
+    var nodeCount = Object.keys(MAP.nodes || {}).length;
+    var routeCount = totalRoutesOf(MAP);
+
+    host.appendChild(h('div', { class: 'fx-hud-titlebar' }, [
+      h('span', { class: 'fx-hud-diff', text: MAP.difficulty || '海域' }),
+      h('span', { class: 'fx-hud-event' }, [
+        h('span', { text: MAP.event || MAP.id }),
+        h('span', {
+          class: 'fx-hud-mode-tag' + (isArchive() ? ' is-archive' : ''),
+          text: isArchive() ? '常驻档案' : '限时活动'
+        })
+      ])
+    ]));
+
+    var metaItems = [];
+    if (MAP.levelRequirement) {
+      metaItems.push(h('span', {}, [
+        h('span', { text: '等级需求' }),
+        h('b', { text: 'Lv.' + MAP.levelRequirement })
+      ]));
+    }
+    metaItems.push(h('span', {}, [
+      h('span', { text: '节点' }),
+      h('b', { text: String(nodeCount) })
+    ]));
+    metaItems.push(h('span', {}, [
+      h('span', { text: '全航线' }),
+      h('b', { text: String(routeCount) })
+    ]));
+    metaItems.push(h('span', { class: 'fx-hud-en', text: sw + '×' + sh }));
+    host.appendChild(h('div', { class: 'fx-hud-meta' }, metaItems));
+  }
+
+  /** 海图右上角：仿游戏节点点击情报面板（分支条件 / 补给效果 / BOSS 装甲与金色掉落） */
+  function renderNodeCard(nodeId) {
+    hoveredNodeId = nodeId || null;
+    var host = doc.getElementById('fx-node-card');
+    if (!host) return;
+    if (!hoveredNodeId || !MAP || !MAP.nodes[hoveredNodeId]) {
+      host.style.display = 'none';
+      host.innerHTML = '';
+      return;
+    }
+    var n = MAP.nodes[hoveredNodeId];
+    var tail = routeNodes[routeNodes.length - 1];
+    var outs = reachableFrom(tail);
+    var onPath = routeNodes.indexOf(hoveredNodeId) >= 0;
+    var canGo = !!outs[hoveredNodeId];
+    var canStepBack = routeNodes.length >= 2 &&
+      (hoveredNodeId === tail || hoveredNodeId === routeNodes[routeNodes.length - 2]);
+
+    host.innerHTML = '';
+    host.style.display = '';
+
+    var idCls = 'fx-nc-id' + (n.type === 'boss' ? ' is-boss' : (n.type === 'supply' ? ' is-supply' : ''));
+    var statusTail = hoveredNodeId === tail && routeNodes.length > 1 ? ' · 当前所在'
+                   : (onPath ? ' · 已在航线' : (canGo ? ' · 可前往' : ''));
+    host.appendChild(h('div', { class: 'fx-nc-head' }, [
+      h('span', { class: idCls, text: n.label || hoveredNodeId }),
+      h('span', { class: 'fx-nc-type', text: FX.mapUi.typeLabel(n.type) + statusTail }),
+      n.lv ? h('span', { class: 'fx-nc-lv', text: 'Lv.' + n.lv }) : null
+    ]));
+
+    // BOSS 装甲明细
+    if (n.type === 'boss') {
+      var armors = FX.graph.armorList(n);
+      var bn = FX.graph.bossTotal(n);
+      host.appendChild(h('div', {
+        class: 'fx-nc-sub',
+        text: '敌方装甲：' + (armors.join(' + ') || '?') + (bn > 1 ? ('（共 ' + bn + ' 个 BOSS）') : '')
+      }));
+      if (bn > 1 && n.bosses) {
+        n.bosses.forEach(function (b) {
+          host.appendChild(h('div', {
+            class: 'fx-nc-sub',
+            text: '· ' + b.type + ' ×' + (b.count || 1) + '（' + b.armor + '）'
+          }));
+        });
+      }
+    }
+
+    // 补给点三类效果（严格使用 graph.supplyKind / ammoCount）
+    if (n.type === 'supply') {
+      var sk = FX.graph.supplyKind(n);
+      var se = n.effect;
+      if (sk === 'ammo') {
+        var nAmmo = FX.graph.ammoCount(n);
+        host.appendChild(h('div', {
+          class: 'fx-nc-sub',
+          style: 'color:var(--gold)',
+          text: ((se && se.raw) || ('弹药-' + nAmmo)) + '：上一战出战队伍扣 ' + nAmmo + ' 发弹药（少 ' + nAmmo + ' 次作战次数）'
+        }));
+      } else if (sk === 'heal') {
+        host.appendChild(h('div', {
+          class: 'fx-nc-sub',
+          style: 'color:var(--green)',
+          text: (se && se.raw) || '维修回血点（不计入油耗与弹药模型）'
+        }));
+      } else {
+        var pct = (se && se.percent) || 50;
+        host.appendChild(h('div', {
+          class: 'fx-nc-sub',
+          style: 'color:var(--green)',
+          text: '燃料补给：返还上一战出战队伍 ' + pct + '% 油耗（向下取整）'
+        }));
+      }
+    }
+
+    // 金色舰灵掉落
+    (n.goldDrops || []).forEach(function (g) {
+      var upText = isArchive() ? '' : (g.up ? ' [掉落UP]' : ' [非UP]');
+      host.appendChild(h('div', {
+        class: 'fx-nc-drop',
+        text: '金色掉落：' + g.name + ' · ' + facLabel(g.faction) + ' · ' + g.shipType + upText
+      }));
+    });
+    if (!isArchive()) {
+      if (n.otherDropsGold && n.otherDropsGold.length) {
+        host.appendChild(h('div', {
+          class: 'fx-nc-sub', style: 'color:var(--warn)',
+          text: '⚠ 另有非UP金船：' + n.otherDropsGold.map(function (g) { return g.name; }).join('、')
+        }));
+      }
+      if (n.polluted) {
+        host.appendChild(h('div', {
+          class: 'fx-nc-sub', style: 'color:var(--warn)',
+          text: '⚠ 已标记：存在金色非UP掉落（污染）'
+        }));
+      }
+    }
+
+    // 后续分支边（带当前编队即时判定标记）
+    var fleet = FX.store.currentFleet();
+    var ctx = fleet ? FX.conditions.buildContext(fleet, FX.store.shipMap()) : null;
+    var nexts = n.next || [];
+    if (nexts.length) {
+      nexts.forEach(function (e) {
+        var condTxt = annotate(e.raw || ((e.cond && e.cond.length) ? FX.conditions.fmt(e.cond[0]) : '无条件通行'));
+        var badge = '';
+        var borderCol = '';
+        if (ctx && e.cond && e.cond.length) {
+          var st = e.cond.map(function (p) { return FX.conditions.evaluate(p, ctx); });
+          if (st.indexOf('fail') >= 0) { badge = '✗ '; borderCol = 'var(--red)'; }
+          else if (st.indexOf('unknown') >= 0) { badge = '? '; borderCol = 'var(--warn)'; }
+          else { badge = '✓ '; borderCol = 'var(--green)'; }
+        }
+        var hopEl = h('div', { class: 'fx-nc-hop' }, [
+          h('span', { class: 'fx-nc-to', text: e.to }),
+          h('span', { class: 'fx-nc-cond', text: badge + condTxt }),
+          e.prob ? h('span', { class: 'fx-nc-prob', text: '概率 ' + e.prob }) : null
+        ]);
+        if (borderCol) hopEl.style.borderLeftColor = borderCol;
+        host.appendChild(hopEl);
+      });
+    } else {
+      host.appendChild(h('div', { class: 'fx-nc-sub', text: '终点节点（无后续分支）' }));
+    }
+
+    // 底部操作提示
+    var hint = canGo ? '点击延伸航线至此节点'
+             : (canStepBack ? '点击退回一步'
+             : (hoveredNodeId === MAP.start ? '出击起点' : '需从相邻前序节点推进'));
+    if (bottomTab === 'coverage' && hoveredNodeId !== MAP.start) {
+      var vis = FX.store.isVisited(MAP.id, hoveredNodeId);
+      hint += ' · Shift+点击标为' + (vis ? '未通过（当前✓已通过）' : '已通过');
+    }
+    host.appendChild(h('div', { class: 'fx-nc-hint', text: hint }));
+  }
+
   /* ---------- 地图交互 ---------- */
   function onNodeClick(id) {
     var tail = routeNodes[routeNodes.length - 1];
@@ -141,29 +330,23 @@
 
   /* ---------- 绑定 local/ 目录 ---------- */
 
-  /** 横幅被用户关掉的状态。只活这一次会话：刷新后没绑还是照样提示。
-   *  这样"关掉"是"我现在不想看"，而不是"以后别再提醒我" —— 后者会让人
-   *  在完全没意识到的情况下把历史丢光。 */
+  /** 横幅被用户关掉的状态。只活这一次会话：刷新后没绑还是照样提示。 */
   var bindBannerDismissed = false;
 
-  /** 一次性提示，过 ms 毫秒自己收掉（默认 4 秒）。
-   *  为什么需要它：绑定的成功提示以前走的是常驻的 notice，而它和新加的「顶端横幅」
-   *  是同一套琥珀配色、位置也紧挨着（都在页面顶端），看起来就像横幅压根没消失。
-   *  成功类提示改成自动消失；**失败类提示仍然常驻**，那个是要人处理的。 */
+  /** 一次性提示，过 ms 毫秒自己收掉（默认 4 秒）。 */
   var noticeTimer = 0;
   function flashNotice(msg, ms) {
     notice = msg;
     if (noticeTimer) clearTimeout(noticeTimer);
     noticeTimer = setTimeout(function () {
       noticeTimer = 0;
-      if (notice !== msg) return;   // 这几秒里被别的提示顶替了，就别再动它
+      if (notice !== msg) return;
       notice = '';
       rerender();
     }, ms || 4000);
   }
 
-  /** 绑定 / 重新授权 local/ 目录。**必须在用户手势里调用**（会弹系统目录选择框），
-   *  所以顶端横幅和历史管理页签里那个按钮都走这里，两边行为不会漂移。 */
+  /** 绑定 / 重新授权 local/ 目录。**必须在用户手势里调用**（会弹系统目录选择框） */
   function bindLocalDir() {
     if (!FX.historyFile) return;
     FX.historyFile.bind().then(function (ok) {
@@ -173,8 +356,7 @@
     });
   }
 
-  /** 顶端横幅：没绑定（或绑定过但权限失效）时提示，自带绑定按钮。
-   *  显示与否/文案由 FX.historyFile.bannerFor() 这个纯函数决定，这里只管画。 */
+  /** 顶端横幅：没绑定（或绑定过但权限失效）时提示，自带绑定按钮。 */
   function renderBindBanner() {
     var host = doc.getElementById('fx-bind-banner');
     if (!host || !FX.historyFile || !FX.historyFile.bannerFor) return;
@@ -206,7 +388,7 @@
     if (!host) return;
     host.innerHTML = '';
     if (!MAP) return;
-    // 注意别把这个局部变量叫 h —— 会遮住上面那个建 DOM 的 h() 辅助函数
+    host.appendChild(h('div', { class: 'fx-hist-head', text: '本图路线历史 · 点击载回' }));
     var hist = FX.store.historyOf(MAP.id);
     [['manual', '手动'], ['auto', '自动']].forEach(function (pair) {
       var kind = pair[0], label = pair[1];
@@ -322,43 +504,138 @@
     host.appendChild(table);
   }
 
-  /* ---------- 汇总面板 ---------- */
+  /* ---------- 作战路线汇总面板（KPI 仪表 + 航点链 + BOSS 情报 + 5 格弹药架） ---------- */
+
+  function armorBadgeClass(ar) {
+    if (!ar) return 'fx-armor-badge';
+    if (ar.indexOf('轻') >= 0) return 'fx-armor-badge is-light';
+    if (ar.indexOf('重') >= 0) return 'fx-armor-badge is-heavy';
+    return 'fx-armor-badge';
+  }
+
+  function chainNodeClass(node) {
+    if (!node) return 'fx-chain-node';
+    if (node.type === 'start') return 'fx-chain-node is-start';
+    if (node.type === 'boss') return 'fx-chain-node is-boss';
+    if (node.type === 'supply') {
+      var sk = FX.graph.supplyKind(node);
+      if (sk === 'ammo') return 'fx-chain-node is-ammo';
+      if (sk === 'heal') return 'fx-chain-node is-heal';
+      return 'fx-chain-node is-fuel';
+    }
+    return 'fx-chain-node';
+  }
+
   function renderSummary(host, ev) {
     host.innerHTML = '';
     var a = ev.analysis;
+    var battles = a.battles || [];
+    var tk = isArchive() ? null : FX.oil.tokens(a, MAP);
 
     if (!ev.fleet) {
-      host.appendChild(h('div', { class: 'fx-empty', text: '先在右边建一个编队，才能判断这条路走不走得通、要烧多少油。' }));
+      host.appendChild(h('div', { class: 'fx-empty', text: '先在上方建一个编队，才能判定带路条件、自动分配出战并计算油耗。' }));
     }
 
-    // 基本盘
-    var battles = a.battles || [];
-    host.appendChild(h('div', { class: 'fx-sum-line fx-sum-big' }, [
-      h('span', { text: '共 ' + battles.length + ' 战' }),
-      a.oilPoints.length ? h('span', { class: 'fx-oil', text: '　油点 ' +
-        a.oilPoints.map(function (o) { return o.node + ' 在第' + o.afterBattle + '战后'; }).join('、') }) : null
-    ]));
-    host.appendChild(h('div', { class: 'fx-muted', text: '路线：' + a.nodes.join(' → ') }));
+    // 预先算出战分配与油耗，供顶部 KPI 仪表盘与下方台账共用
+    var assign = null, res1 = null, res3 = null, bad = null;
+    if (ev.fleet) {
+      assign = (S.assign && S.assign.length === battles.length)
+        ? S.assign
+        : (ev.auto && ev.auto.ok ? ev.auto.assign : FX.oil.defaultAssign(a, ev.fleet));
+      S.assign = assign.slice();
+      res1 = FX.oil.compute(a, ev.fleet, ev.shipMap, assign, 'x1');
+      res3 = FX.oil.compute(a, ev.fleet, ev.shipMap, assign, 'x3');
+      bad = FX.oil.checkAssignment(a, ev.fleet, assign);
+    }
 
-    // 终点 boss 信息
+    // 1) 顶部战术 KPI 仪表卡片组
+    var kpis = h('div', { class: 'fx-sum-kpis' });
+    var supplySub = a.oilPoints.length
+      ? ('含 ' + a.oilPoints.length + ' 处油点')
+      : ((a.ammoPoints && a.ammoPoints.length) ? ('含 ' + a.ammoPoints.length + ' 处弹药点') : '无油/弹节点');
+    kpis.appendChild(h('div', { class: 'fx-kpi-card' }, [
+      h('div', { class: 'fx-kpi-label', text: '战斗场次' }),
+      h('div', { class: 'fx-kpi-val', text: battles.length + ' 战' }),
+      h('div', { class: 'fx-kpi-sub', text: supplySub })
+    ]));
+    if (res1 && res3) {
+      kpis.appendChild(h('div', { class: 'fx-kpi-card is-gold' }, [
+        h('div', { class: 'fx-kpi-label', text: '一倍净耗' }),
+        h('div', { class: 'fx-kpi-val', text: res1.net + ' 油' }),
+        h('div', { class: 'fx-kpi-sub', text: '毛 ' + res1.gross + (res1.refund ? (' − 返 ' + res1.refund) : '') })
+      ]));
+      kpis.appendChild(h('div', { class: 'fx-kpi-card is-gold' }, [
+        h('div', { class: 'fx-kpi-label', text: '三倍净耗' }),
+        h('div', { class: 'fx-kpi-val', text: res3.net + ' 油' }),
+        h('div', { class: 'fx-kpi-sub', text: '毛 ' + res3.gross + (res3.refund ? (' − 返 ' + res3.refund) : '') })
+      ]));
+    }
+    if (tk) {
+      kpis.appendChild(h('div', { class: 'fx-kpi-card is-cyan' }, [
+        h('div', { class: 'fx-kpi-label', text: '一轮代币' }),
+        h('div', { class: 'fx-kpi-val', text: String(tk.total) }),
+        h('div', { class: 'fx-kpi-sub', text: 'BOSS×' + tk.bossCount + ' 战×' + tk.battleCount })
+      ]));
+    }
+    host.appendChild(kpis);
+
+    // 2) 可视化航点胶囊链
+    var chain = h('div', { class: 'fx-route-chain' });
+    a.nodes.forEach(function (nid, idx) {
+      if (idx > 0) chain.appendChild(h('span', { class: 'fx-chain-arr', text: '›' }));
+      chain.appendChild(h('span', { class: chainNodeClass(MAP.nodes[nid]), text: nid }));
+    });
+    host.appendChild(chain);
+
+    if (a.oilPoints.length) {
+      host.appendChild(h('div', {
+        class: 'fx-muted fx-oil',
+        text: '燃料补给：' + a.oilPoints.map(function (o) { return o.node + '（第' + o.afterBattle + '战后）'; }).join('、')
+      }));
+    }
+    if (a.ammoPoints && a.ammoPoints.length) {
+      host.appendChild(h('div', {
+        class: 'fx-muted', style: 'color:var(--gold)',
+        text: '弹药扣减：' + a.ammoPoints.map(function (o) { return o.node + '（第' + o.afterBattle + '战后 -' + (o.n || 1) + '）'; }).join('、')
+      }));
+    }
+
+    // 3) 终点 BOSS 情报卡
     var term = MAP.nodes[a.terminal];
     if (term && term.type === 'boss') {
       var armors = FX.graph.armorList(term);
       var bossN = FX.graph.bossTotal(term);
       var box = h('div', { class: 'fx-boss' });
-      box.appendChild(h('div', { text: '终点 ' + term.label + '　装甲：' + (armors.join('+') || '?') +
-        (bossN > 1 ? '（' + bossN + ' 个 BOSS）' : '') + '　LV.' + (term.lv || '?') }));
+      var headItems = [
+        h('span', { class: 'fx-boss-tag', text: 'BOSS' }),
+        h('span', { text: '终点 ' + term.label })
+      ];
+      (armors.length ? armors : ['?']).forEach(function (ar) {
+        headItems.push(h('span', { class: armorBadgeClass(ar), text: ar }));
+      });
+      if (bossN > 1) headItems.push(h('span', { class: 'fx-muted', text: '共 ' + bossN + ' 个 BOSS' }));
+      headItems.push(h('span', { class: 'fx-nc-lv', text: 'Lv.' + (term.lv || '?') }));
+      box.appendChild(h('div', { class: 'fx-boss-head' }, headItems));
+
       if (bossN > 1) {
         (term.bosses || []).forEach(function (b) {
-          box.appendChild(h('div', { class: 'fx-muted', text: '　' + b.type + ' ×' + (b.count || 1) + '　装甲 ' + b.armor }));
+          box.appendChild(h('div', { class: 'fx-muted', text: '· ' + b.type + ' ×' + (b.count || 1) + '　装甲 ' + b.armor }));
         });
       }
-      (term.goldDrops || []).forEach(function (g) {
-        // 档案没有掉落加成，「非UP」在那儿不是缺点而是常态，所以整条不加 UP 标注
-        var tail = isArchive() ? '' : (g.up ? ' · 掉落UP' : ' · 非UP');
-        box.appendChild(h('div', { class: 'fx-gold' + (!isArchive() && !g.up ? ' no-up' : ''),
-          text: '金色掉落：' + g.name + ' · ' + facLabel(g.faction) + ' · ' + g.shipType + tail }));
-      });
+      if (term.goldDrops && term.goldDrops.length) {
+        var gList = h('div', { class: 'fx-gold-list' });
+        term.goldDrops.forEach(function (g) {
+          // 档案没有掉落加成，「非UP」在那儿不是缺点而是常态，所以整条不加 UP 标注
+          var noUp = !isArchive() && !g.up;
+          gList.appendChild(h('div', { class: 'fx-gold' + (noUp ? ' no-up' : '') }, [
+            h('span', { text: '金色掉落：' + g.name + ' · ' + facLabel(g.faction) + ' · ' + g.shipType }),
+            isArchive() ? null : (g.up
+              ? h('span', { class: 'fx-gold-up', text: '掉落 UP' })
+              : h('span', { class: 'fx-muted', text: '非UP' }))
+          ]));
+        });
+        box.appendChild(gList);
+      }
       // 下面两条都是「限时活动的 UP 机制」衍生出来的概念（非UP金船稀释掉落池），
       // 档案里没有掉落加成，谈不上污染，因此档案模式下既不提示也不给标记按钮。
       if (!isArchive()) {
@@ -367,57 +644,90 @@
             term.otherDropsGold.map(function (g) { return g.name; }).join('、') + '，会稀释掉落池' }));
         }
         if (term.polluted) box.appendChild(h('div', { class: 'fx-warn', text: '⚠ 该点已被你标记为"有金色非UP掉落"（污染）' }));
-        box.appendChild(h('button', { class: 'fx-chip-btn', text: '标记污染', title: '普通战斗点有时会有金色非UP舰灵，自动识别覆盖不到，由使用者手动标记',
-          onclick: function () { term.polluted = !term.polluted; MAP.nodes[a.terminal].polluted = term.polluted; FX.store.save(); rerender(); } }));
+        box.appendChild(h('div', { class: 'fx-row', style: 'margin-top:6px;margin-bottom:0' }, [
+          h('button', {
+            class: 'fx-chip-btn',
+            style: 'border-color:rgba(255,182,72,0.35);padding:2px 8px',
+            text: term.polluted ? '取消污染标记' : '标记污染',
+            title: '普通战斗点有时会有金色非UP舰灵，自动识别覆盖不到，由使用者手动标记',
+            onclick: function () {
+              term.polluted = !term.polluted;
+              MAP.nodes[a.terminal].polluted = term.polluted;
+              FX.store.save();
+              rerender();
+            }
+          })
+        ]));
       }
       host.appendChild(box);
     }
 
     if (!ev.fleet) return;
 
-    // 出战分配
+    // 4) 出战队伍分配架
     var shipMap = ev.shipMap;
     var analysis = a;
-    var assign = (S.assign && S.assign.length === battles.length) ? S.assign : (ev.auto && ev.auto.ok ? ev.auto.assign : FX.oil.defaultAssign(analysis, ev.fleet));
-    S.assign = assign.slice();
-
     var assignBox = h('div', { class: 'fx-assign' });
-    assignBox.appendChild(h('div', { class: 'fx-sec-title', text: '出战分配（每队上限 5 战，经过弹药点再扣它的弹量；boss 必须强队）' }));
-    battles.forEach(function (nid, i) {
-      var isBoss = !!analysis.bossSet[nid];
-      var row = h('div', { class: 'fx-assign-row' }, [
-        h('span', { class: 'fx-assign-node', text: '第' + (i + 1) + '战 ' + nid + (isBoss ? ' (BOSS)' : '') })
-      ]);
-      [0, 1].forEach(function (t) {
-        var dis = isBoss && t !== ev.fleet.strongTeam;
-        row.appendChild(h('button', {
-          class: 'fx-seg' + (assign[i] === t ? ' on' : '') + (dis ? ' dis' : ''),
-          text: (t + 1) + '队' + (ev.fleet.strongTeam === t ? '(强)' : ''),
-          title: dis ? 'boss 点必须由强队出战' : '让该队打这一战',
-          onclick: function () {
-            if (dis) return;
-            assign[i] = t; S.assign = assign.slice(); FX.store.save(); rerender();
-          }
-        }));
+    assignBox.appendChild(h('div', { class: 'fx-sec-title', text: '出战分配（每队上限 5 战，弹药点再扣弹量；BOSS 必须强队）' }));
+    if (!battles.length) {
+      assignBox.appendChild(h('div', { class: 'fx-muted', text: '当前路线尚未经过战斗节点（在左侧海图点击节点延伸路线）。' }));
+    } else {
+      var grid = h('div', { class: 'fx-assign-grid' });
+      battles.forEach(function (nid, i) {
+        var isBoss = !!analysis.bossSet[nid];
+        var row = h('div', { class: 'fx-assign-row' + (isBoss ? ' is-boss-row' : '') }, [
+          h('span', { class: 'fx-assign-node', text: '第' + (i + 1) + '战 · ' + nid + (isBoss ? ' (BOSS)' : '') })
+        ]);
+        [0, 1].forEach(function (t) {
+          var dis = isBoss && t !== ev.fleet.strongTeam;
+          row.appendChild(h('button', {
+            class: 'fx-seg' + (assign[i] === t ? ' on' : '') + (dis ? ' dis' : ''),
+            text: (t + 1) + '队' + (ev.fleet.strongTeam === t ? '(强)' : ''),
+            title: dis ? 'BOSS 点必须由强队出战' : '让该队打这一战',
+            onclick: function () {
+              if (dis) return;
+              assign[i] = t; S.assign = assign.slice(); FX.store.save(); rerender();
+            }
+          }));
+        });
+        grid.appendChild(row);
       });
-      assignBox.appendChild(row);
-    });
-    assignBox.appendChild(h('button', { class: 'fx-btn', text: '自动分配（最省油）', onclick: function () {
-      var r = FX.oil.autoAssign(analysis, ev.fleet, shipMap, S.mode);
-      if (r.ok) { S.assign = r.assign.slice(); FX.store.save(); rerender(); }
-      else { notice = '自动分配失败：' + r.reason; rerender(); }
-    } }));
+      assignBox.appendChild(grid);
+      assignBox.appendChild(h('button', { class: 'fx-btn', text: '自动分配（最省油）', onclick: function () {
+        var r = FX.oil.autoAssign(analysis, ev.fleet, shipMap, S.mode);
+        if (r.ok) { S.assign = r.assign.slice(); FX.store.save(); rerender(); }
+        else { notice = '自动分配失败：' + r.reason; rerender(); }
+      } }));
+    }
     host.appendChild(assignBox);
 
-    // 油耗
-    var res1 = FX.oil.compute(analysis, ev.fleet, shipMap, assign, 'x1');
-    var res3 = FX.oil.compute(analysis, ev.fleet, shipMap, assign, 'x3');
-    var bad = FX.oil.checkAssignment(analysis, ev.fleet, assign);
     if (bad) host.appendChild(h('div', { class: 'fx-warn', text: '⚠ 当前分配不合法：' + bad }));
     if (ev.auto && !ev.auto.ok) host.appendChild(h('div', { class: 'fx-warn', text: '⚠ ' + ev.auto.reason }));
 
+    // 5) 油耗与 5 格可视化弹药台账
     var oilBox = h('div', { class: 'fx-oil-box' });
     oilBox.appendChild(h('div', { class: 'fx-sec-title', text: '油耗与弹药' }));
+
+    var ammoBars = h('div', { class: 'fx-ammo-bars' });
+    [0, 1].forEach(function (t) {
+      var used = res1.ammo[t];
+      var isOver = used > 5;
+      var pipCount = Math.max(5, used);
+      var pips = [];
+      for (var p = 0; p < pipCount; p++) {
+        var pCls = 'fx-pip' + (p >= 5 ? ' over' : (p < used ? ' used' : ''));
+        pips.push(h('div', { class: pCls }));
+      }
+      ammoBars.appendChild(h('div', { class: 'fx-ammo-team' + (isOver ? ' is-over' : '') }, [
+        h('div', { class: 'fx-ammo-head' }, [
+          h('span', { text: (t + 1) + '队' + (ev.fleet.strongTeam === t ? '(强)' : '') + ' · ' + res1.teamOil[t] + '油/战' }),
+          h('b', { text: used + '/5' })
+        ]),
+        h('div', { class: 'fx-pips' }, pips)
+      ]));
+    });
+    oilBox.appendChild(ammoBars);
+
     oilBox.appendChild(h('div', { class: 'fx-kv' }, [
       h('span', { text: '一倍一轮油耗' }), h('b', { text: res1.net + ' 油' }),
       h('span', { class: 'fx-muted', text: '（毛耗 ' + res1.gross + ' − 返油 ' + res1.refund + '）' })
@@ -427,8 +737,7 @@
       h('span', { class: 'fx-muted', text: '（毛耗 ' + res3.gross + ' − 返油 ' + res3.refund + '）' })
     ]));
     // 一轮代币收益：紧挨着一轮油耗放，两者同一处对照。档案没有代币商店，整行不出现。
-    if (!isArchive()) {
-      var tk = FX.oil.tokens(analysis, MAP);
+    if (tk) {
       var TR = FX.oil.TOKEN_REWARD;
       oilBox.appendChild(h('div', { class: 'fx-kv fx-token-row' }, [
         h('span', { text: '一轮代币' }), h('b', { text: tk.total + ' 代币' }),
@@ -436,20 +745,15 @@
           ' ＋ 战斗点 ' + tk.battleCount + ' 个 ×' + TR.battle + '）' })
       ]));
     }
-    oilBox.appendChild(h('div', { class: 'fx-kv' }, [
-      h('span', { text: '弹药（两种模式相同）' }),
-      h('b', { text: '1队 ' + res1.ammo[0] + '/5　2队 ' + res1.ammo[1] + '/5' })
-    ]));
-    // 弹药点：写清"扣的是哪一场的哪一队、扣几发"，玩家才知道那一队因此少打几次
+    // 弹药点：写清"扣的是哪一场的哪一队、扣几发"
     (res1.tolls || []).forEach(function (af) {
       var amount = af.amount || 1;
-      var tail = af.applied ? '（该队少 ' + amount + ' 次作战次数）'
+      var tailTxt = af.applied ? '（该队少 ' + amount + ' 次作战次数）'
         : (af.appliedAmount ? '（只扣得下 ' + af.appliedAmount + ' 发，其余无处可扣）'
                             : '（该队弹药已满，这 ' + amount + ' 发无处可扣）');
       oilBox.appendChild(h('div', { class: 'fx-muted', text: '弹药点：第' + af.afterBattle + '战后（基准 ' +
-        af.battle + '，' + (af.team + 1) + '队）弹药 -' + amount + tail }));
+        af.battle + '，' + (af.team + 1) + '队）弹药 -' + amount + tailTxt }));
     });
-    oilBox.appendChild(h('div', { class: 'fx-muted', text: '出战队伍油耗：1队 ' + res1.teamOil[0] + '　2队 ' + res1.teamOil[1] }));
     res1.refunds.forEach(function (rf) {
       oilBox.appendChild(h('div', { class: 'fx-muted', text: '油点 ' + rf.node + '：第' + rf.afterBattle + '战后（基准 ' +
         (rf.basisNode || '无') + '，' + ((rf.team === 0 || rf.team === 1) ? (rf.team + 1) + '队' : '—') +
@@ -457,9 +761,12 @@
     });
     host.appendChild(oilBox);
 
-    // 带路条件
+    // 6) 带路条件逐段判定
     var cbox = h('div', { class: 'fx-cond-box' });
     cbox.appendChild(h('div', { class: 'fx-sec-title', text: '带路条件' }));
+    if (!a.conditions.length) {
+      cbox.appendChild(h('div', { class: 'fx-muted', text: '尚未走出任何航段。' }));
+    }
     a.conditions.forEach(function (c) {
       var okMark = '—', cls = '';
       if (c.edge.cond && c.edge.cond.length) {
@@ -467,12 +774,10 @@
         if (st.indexOf('fail') >= 0) { okMark = '✗ 不满足'; cls = 'bad'; }
         else if (st.indexOf('unknown') >= 0) { okMark = '? 未知'; cls = 'unk'; }
         else { okMark = '✓ 满足'; cls = 'good'; }
-      } else {
-        okMark = '—';
       }
       cbox.appendChild(h('div', { class: 'fx-cond-row ' + cls }, [
         h('span', { class: 'fx-cond-hop', text: c.from + ' → ' + c.to }),
-        h('span', { text: annotate(c.edge.raw || FX.conditions.fmt(c.edge.cond[0] || {})) }),
+        h('span', { text: annotate(c.edge.raw || FX.conditions.fmt((c.edge.cond && c.edge.cond[0]) || {})) }),
         h('span', { class: 'fx-cond-prob', text: c.edge.prob ? '概率 ' + c.edge.prob : '' }),
         h('span', { class: 'fx-cond-state', text: okMark })
       ]));
@@ -491,7 +796,7 @@
     }
     if (ev.condResult && ev.condResult.unknown.length) {
       cbox.appendChild(h('div', { class: 'fx-muted', text: '有 ' + ev.condResult.unknown.length +
-        ' 条条件无法判定（缺航速/索敌数据），已在编队里手动填「舰队均速值/索敌值」即可判定' }));
+        ' 条条件无法判定（缺航速/索敌数据），在编队里手动填「舰队均速值/索敌值」即可判定' }));
     }
     host.appendChild(cbox);
   }
@@ -504,7 +809,7 @@
     var fleet = FX.store.currentFleet();
     var shipMap = FX.store.shipMap();
 
-    var bar = h('div', { class: 'fx-row' }, [h('span', { class: 'fx-sec-title', text: '路线对比' })]);
+    var bar = h('div', { class: 'fx-row' }, [h('span', { class: 'fx-sec-title', style: 'margin-bottom:0', text: '全航线油耗与条件对比' })]);
     var sel = h('select', { onchange: function (e) { routeFilter = e.target.value; rerender(); } });
     ['all'].concat(Object.keys(MAP.nodes).filter(function (id) { return !(MAP.nodes[id].next || []).length; }))
       .forEach(function (t) {
@@ -588,8 +893,6 @@
         tr.appendChild(h('td', { class: cls, text: st }));
       }
       var term = MAP.nodes[r.a.terminal];
-      // 这一列本来是「终点 boss 装甲」；非 boss 终点（补给点/普通战斗点）没有装甲，
-      // 直接写「无Boss」，不要留个光秃秃的 '?' 让人以为数据缺了。
       var armorTxt = (term.type === 'boss') ? FX.graph.armorText(term) : '无Boss';
       var gold = (term.goldDrops || []).map(function (g) {
         return g.name + '·' + facLabel(g.faction) + ((isArchive() || g.up) ? '' : '(非UP)');
@@ -600,25 +903,20 @@
     });
     table.appendChild(tb);
     host.appendChild(table);
-    host.appendChild(h('div', { class: 'fx-muted', text: '共 ' + rows.length + ' 条（点一行可载入到左侧地图）' }));
+    host.appendChild(h('div', { class: 'fx-muted', style: 'margin-top:6px', text: '共 ' + rows.length + ' 条（点一行可载入到左侧地图）' }));
   }
 
   /* ================= 覆盖规划 =================
-   * 目标: 用最少总战数把还没通过的目标节点全部走一遍（全非灰才解锁自动作战 / 委托）。
-   * 委托要求跑遍**所有节点**，非战斗节点（补给点）也算 —— 所以目标集默认含非战斗节点，
-   * 可以用「包括非战斗节点」关掉，退回只看战斗节点的老口径。
-   * 一趟只能走一条从起点出发的路线，且 O/Q 这类互斥分支一趟走不到，所以要按趟规划。 */
+   * 目标: 用最少总战数把还没通过的目标节点全部走一遍（全非灰才解锁自动作战 / 委托）。 */
 
   var bottomTab = 'routes';
 
-  /** 已经能判定「已通过」的节点（地图上除起点外的全部节点）。
-   *  起点每次出击必然经过、不需要标记，所以不算进覆盖目标，也不进已通过清单。 */
+  /** 已经能判定「已通过」的节点（地图上除起点外的全部节点）。 */
   function coverageNodeIds() {
     return MAP ? FX.coverage.nodeIds(MAP) : [];
   }
 
-  /** 还需要覆盖的目标节点：按当前选项过滤掉「不含 BOSS」「不含非战斗节点」，
-   *  再去掉已经标记为"已通过"的。判定规则放在 coverage 模块里，和命令行版共用。 */
+  /** 还需要覆盖的目标节点 */
   function coverageTargets() {
     if (!MAP) return [];
     return FX.coverage.targets(MAP, FX.graph, FX.store.visitedOf(MAP.id), S.coverageOpts);
@@ -632,9 +930,7 @@
     return id;
   }
 
-  /** 编队是否已经填够（每队至少 2 个舰灵）。
-   *  空编队会让"至少 N 个"这类条件恒不满足，那是没数据而不是条件不成立，
-   *  所以没填够时不做过滤，否则会把路线几乎全排掉、给出误导性结论。 */
+  /** 编队是否已经填够（每队至少 2 个舰灵）。 */
   function fleetReady(fleet) {
     if (!fleet || !fleet.teams || fleet.teams.length < 2) return false;
     return fleet.teams.every(function (t) { return (t.ships || []).length >= 2; });
@@ -737,16 +1033,16 @@
     host.appendChild(bar);
 
     // --- 已通过节点 ---
-    // 清单覆盖「地图上除起点外的全部节点」：委托要求走遍所有节点，
-    // 非战斗节点（补给点）的已通过状态也得能在这里看和改。
     var sec = h('div', { class: 'fx-cover-sec' });
     sec.appendChild(h('div', { class: 'fx-sec-title', text:
       '已通过节点（' + allIds.filter(function (id) { return visited[id]; }).length + '/' + allIds.length +
       '）　点击切换；地图上 Shift+点击 也可以' }));
     var chips = h('div', { class: 'fx-chips' });
     allIds.forEach(function (id) {
+      var n = MAP.nodes[id];
+      var tCls = n && n.type === 'boss' ? ' is-boss' : (n && n.type === 'supply' ? ' is-supply' : '');
       chips.appendChild(h('button', {
-        class: 'fx-chip fx-vchip' + (visited[id] ? ' on' : ''),
+        class: 'fx-chip fx-vchip' + tCls + (visited[id] ? ' on' : ''),
         title: '点击切换「' + id + '」的已通过状态',
         text: chipLabel(id),
         onclick: function () { FX.store.toggleVisited(MAP.id, id); rerender(); }
@@ -798,7 +1094,6 @@
       filter: filter
     });
 
-    // 说明过滤是否真的生效、排掉了多少条路
     if (o.useFleetFilter) {
       if (!filter) {
         host.appendChild(h('div', { class: 'fx-muted', text:
@@ -856,13 +1151,11 @@
     }))]));
     var tb = h('tbody', {});
     rows.forEach(function (r, i) {
-      // 和「路线对比」一样：点整行就把这一趟载入左侧地图，不再需要右边那个「载入地图」按钮
       var tr = h('tr', { class: 'fx-route-row' + (FX.graph.routeKey(r.run.nodes) === S.selectedRouteKey ? ' sel' : ''),
                          onclick: function () {
                            routeNodes = r.run.nodes.slice();
                            S.selectedRouteKey = FX.graph.routeKey(routeNodes);
                            S.assign = r.assign ? r.assign.slice() : [];
-                           // 直接点程序配好的路线 = 自动路线
                            recHistory('auto', routeNodes);
                            FX.store.save(); rerender();
                          } });
@@ -877,7 +1170,7 @@
     });
     table.appendChild(tb);
     host.appendChild(table);
-    host.appendChild(h('div', { class: 'fx-muted', text: '共 ' + rows.length + ' 趟（点一行可载入到左侧地图）' }));
+    host.appendChild(h('div', { class: 'fx-muted', style: 'margin-top:6px', text: '共 ' + rows.length + ' 趟（点一行可载入到左侧地图）' }));
 
     var problems = rows.filter(function (r) { return r.why; });
     if (problems.length) {
@@ -908,14 +1201,17 @@
       visited: visited,
       pending: pending,
       mapMode: S.mapMode,
+      onNodeHover: renderNodeCard,
       onNodeClick: onNodeClick,
-      // 标记动作也跟着页签走，避免在看不到标记时留下"隐形"的状态改动
       onToggleVisited: showCover ? function (id) {
         FX.store.toggleVisited(MAP.id, id);
         notice = '「' + id + '」已标记为' + (FX.store.isVisited(MAP.id, id) ? '已通过' : '未通过');
         rerender();
       } : null
     });
+
+    renderMapHud();
+    renderNodeCard(hoveredNodeId);
 
     // 提示条
     var nb = doc.getElementById('fx-notice');
@@ -953,8 +1249,22 @@
     doc.getElementById('fx-routes').style.display = bottomTab === 'routes' ? '' : 'none';
     doc.getElementById('fx-coverage').style.display = bottomTab === 'coverage' ? '' : 'none';
     doc.getElementById('fx-history').style.display = bottomTab === 'history' ? '' : 'none';
-    // 「历史管理」时这一栏上移盖住地图；点另外两个页签就下移回来
-    doc.getElementById('fx-app').className = (bottomTab === 'history' ? 'fx-history-open' : '');
+
+    // 保留手动折叠状态与历史全屏状态的独立切换，互不覆盖
+    var appEl = doc.getElementById('fx-app');
+    appEl.classList.toggle('fx-history-open', bottomTab === 'history');
+    appEl.classList.toggle('fx-bottom-collapsed', bottomCollapsed);
+    var toggleBtn = doc.getElementById('fx-bottom-toggle');
+    if (toggleBtn) {
+      if (bottomTab === 'history') {
+        toggleBtn.textContent = '返回海图 ▾';
+        toggleBtn.title = '收起历史管理全屏面板，返回海图与路线对比';
+      } else {
+        toggleBtn.textContent = bottomCollapsed ? '展开底栏 ▴' : '收起底栏 ▾';
+        toggleBtn.title = '折叠或展开底部战术面板';
+      }
+    }
+
     if (bottomTab === 'routes') renderRouteTable(doc.getElementById('fx-routes'));
     else if (bottomTab === 'coverage') renderCoverage(doc.getElementById('fx-coverage'));
     else renderHistory(doc.getElementById('fx-history'));
@@ -973,10 +1283,12 @@
     FX.store.save();
     if (!light) rerender();
     else {
-      // 轻量改动（输入框逐字）只刷新汇总，避免重绘导致输入框失焦
+      // 轻量改动（输入框逐字）只刷新汇总与底栏表格，避免重绘导致输入框失焦
       var ev = routeEval(routeNodes);
       renderSummary(doc.getElementById('fx-summary'), ev);
-      renderRouteTable(doc.getElementById('fx-routes'));
+      if (bottomTab === 'routes') renderRouteTable(doc.getElementById('fx-routes'));
+      else if (bottomTab === 'coverage') renderCoverage(doc.getElementById('fx-coverage'));
+      if (hoveredNodeId) renderNodeCard(hoveredNodeId);
     }
   }
 
@@ -999,8 +1311,7 @@
     }
     if (!S.fleets.length) FX.store.addFleet();
 
-    /* 历史的正式归宿是 local/history.local.js，浏览器草稿里那份只是会话内的临时副本：
-     * 离开页面（关闭/刷新）就把它摘掉。进 bfcache 不算离开，那种情况别清。 */
+    /* 历史的正式归宿是 local/history.local.js，浏览器草稿里那份只是会话内的临时副本 */
     root.addEventListener('pagehide', function (e) {
       if (e && e.persisted) return;
       FX.store.dropHistoryDraft();
@@ -1008,17 +1319,20 @@
 
     // 启动时恢复上次绑定的 local/ 目录（只查权限、不弹窗），能写就顺手同步一次
     if (FX.historyFile) {
-      // 旧版把历史存在浏览器草稿里：这次读出来了，但还没落到文件，界面该提示导出
       if (FX.store.historyFromDraft()) FX.historyFile.markDirty();
-      // 恢复结果出来后再刷一次：句柄还在、权限还在查的这段时间里，
-      // start() 末尾那次 rerender() 会先按"未绑定"画一次横幅，不补这一下就会闪一条误报。
       FX.historyFile.restore().then(function (ok) { if (ok) return FX.historyFile.autoSave(); })
         .then(function () { rerender(); });
+    }
+
+    var mapStage = doc.getElementById('fx-map');
+    if (mapStage) {
+      mapStage.addEventListener('mouseleave', function () { renderNodeCard(null); });
     }
 
     doc.getElementById('fx-map-select').addEventListener('change', function (e) {
       MAP = (root.FX_MAPS || []).filter(function (m) { return m.id === e.target.value; })[0] || MAP;
       S.selectedMapId = MAP.id;
+      hoveredNodeId = null;
       routeNodes = [MAP.start]; S.selectedRouteKey = null; S.assign = [];
       FX.store.save(); rerender();
     });
@@ -1026,9 +1340,21 @@
     doc.getElementById('fx-tab-lib').onclick = function () { libTab = 'lib'; rerender(); };
     doc.getElementById('fx-runmode-event').onclick = function () { S.mapMode = 'event'; FX.store.save(); rerender(); };
     doc.getElementById('fx-runmode-archive').onclick = function () { S.mapMode = 'archive'; FX.store.save(); rerender(); };
-    doc.getElementById('fx-btab-routes').onclick = function () { bottomTab = 'routes'; rerender(); };
-    doc.getElementById('fx-btab-coverage').onclick = function () { bottomTab = 'coverage'; rerender(); };
-    doc.getElementById('fx-btab-history').onclick = function () { bottomTab = 'history'; rerender(); };
+    doc.getElementById('fx-btab-routes').onclick = function () { bottomTab = 'routes'; bottomCollapsed = false; rerender(); };
+    doc.getElementById('fx-btab-coverage').onclick = function () { bottomTab = 'coverage'; bottomCollapsed = false; rerender(); };
+    doc.getElementById('fx-btab-history').onclick = function () { bottomTab = 'history'; bottomCollapsed = false; rerender(); };
+    var bToggle = doc.getElementById('fx-bottom-toggle');
+    if (bToggle) {
+      bToggle.onclick = function () {
+        if (bottomTab === 'history') {
+          bottomTab = 'routes';
+          bottomCollapsed = false;
+        } else {
+          bottomCollapsed = !bottomCollapsed;
+        }
+        rerender();
+      };
+    }
     doc.getElementById('fx-mode-1x').onclick = function () { S.mode = 'x1'; FX.store.save(); rerender(); };
     doc.getElementById('fx-mode-3x').onclick = function () { S.mode = 'x3'; FX.store.save(); rerender(); };
     doc.getElementById('fx-undo').onclick = function () {
@@ -1066,9 +1392,7 @@
     rerender();
   }
 
-  /* ---------- 启动失败的可见诊断 ----------
-   * 之前踩过的坑: 任何一个脚本没加载成功，start() 就会中途抛异常，
-   * 页面只剩一片空白且毫无提示。这里把启动包起来，出错时直接把原因显示在页面上。 */
+  /* ---------- 启动失败的可见诊断 ---------- */
   function fatal(e) {
     var box = doc.getElementById('fx-map');
     var msg = (e && (e.stack || e.message)) || String(e);
@@ -1078,9 +1402,7 @@
   }
 
   /* ---------- 启动自愈 ----------
-   * 实测遇到过极偶发的"某个 script 标签没被执行"（每次缺的文件还不一样），
-   * 此时页面会一片空白。这里把每个模块登记成 期望全局变量 -> 文件，
-   * 启动时先补载缺失的那些，再启动。真加载不了才走 fatal() 显示原因。 */
+   * 把每个模块登记成 期望全局变量 -> 文件，启动时先补载缺失的那些，再启动。 */
   var MODULE_FILES = [
     ['FX_FACTIONS',   'data/factions.js'],
     ['FX_SHIP_TYPES', 'data/shiptypes.js'],
@@ -1094,15 +1416,8 @@
     ['FX.store',      'app/store.js'],
     ['FX.mapUi',      'app/map-ui.js'],
     ['FX.fleetUi',    'app/fleet-ui.js'],
-    /* 可选的本机私有数据覆盖层（见 local/README.md）：登记成 [全局变量, 文件, 可选]。
-     * 文件不存在时补载会 404，但可选模块加载不到不算失败 —— 自己用不上这一层的人
-     * 不该因为缺文件就打不开页面。
-     * 之所以登记在这里而不是只写 <script> 标签：静态标签偶尔不执行时（见上）
-     * 就没有第二道防线了，那会静默丢掉整份舰灵库 —— 走同一套补载逻辑才兜得住。 */
     ['FX_LOCAL_SHIPS',  'local/ships.local.js',  true],
     ['FX_LOCAL_FLEETS', 'local/fleets.local.js', true],
-    /* 路线历史的底稿（local/history.local.js，可选）：历史存文件不存浏览器，
-     * 见 README「路线历史」与 app/history-file.js */
     ['FX_HISTORY',      'local/history.local.js', true],
     ['FX.historyFile',  'app/history-file.js']
   ];
@@ -1139,16 +1454,7 @@
       });
   }
 
-  /** 样式表到底生效了没有。分两层判断，缺一不可：
-   *
-   *  1) 首选看 CSSOM 里解析出几条规则 —— 但这只在 http(s) 下可靠。
-   *     **file:// 下读 cssRules 一定抛 SecurityError**（每个本地文件算独立源），
-   *     那是"读不到"，不是"没加载上"！最初把抛异常当成失败，结果双击打开 index.html
-   *     时样式明明是好的，却一直报"样式表没加载成功"，刷新也没用 —— 这里修的就是它。
-   *  2) 读不到规则就退一步，看**样式有没有真的作用到元素上**：
-   *     下面这两个属性只有 app/style.css 会设，没加载上时它们是浏览器默认值。
-   *     这样正好能把两种情况分开：跨源/本地已加载（属性生效）→ 算好；
-   *     同源但真的 404/500（属性没生效）→ 才算坏。 */
+  /** 样式表到底生效了没有（兼容 file:// 下的 SecurityError，回退检测 #fx-app 计算样式） */
   function cssReady() {
     var link = doc.querySelector('link[rel="stylesheet"]');
     if (link) {
@@ -1156,7 +1462,7 @@
       catch (e) { /* file:// 或跨源，正常现象，交给下面按计算结果判断 */ }
     }
     var app = doc.getElementById('fx-app');
-    if (!app || !root.getComputedStyle) return !!link;   // 连计算样式都拿不到时，退化成"link 在就算好"
+    if (!app || !root.getComputedStyle) return !!link;
     var cs = root.getComputedStyle(app);
     return cs.display === 'flex' && cs.flexDirection === 'column';
   }
@@ -1167,8 +1473,7 @@
       if (old && old.parentNode) old.parentNode.removeChild(old);
       var s = doc.createElement('link');
       s.rel = 'stylesheet';
-      s.setAttribute('data-fx-heal', '1');   // 标记这条是自检补载补上的，方便对着 DOM 排查
-      // file:// 下 src/href 不能带查询串（会被当成文件名的一部分），所以只在 http(s) 下防缓存
+      s.setAttribute('data-fx-heal', '1');
       s.href = 'app/style.css' + (canBust() ? ('?r=' + Date.now()) : '');
       s.onload = function () { resolve(true); };
       s.onerror = function () { resolve(false); };
@@ -1176,15 +1481,6 @@
     });
   }
 
-  /* 样式表自检补载
-   * 和上面 script 的偶发漏执行同源：实测遇到过一次 app/style.css 没加载成功，
-   * 页面照样能跑，但**完全没有样式**（白底黑字），很容易被误判成样式写错了。
-   * 这里用和 script 一样的办法兜一道：没生效就重新挂一个 link，最多补挂两次
-   * （首轮失败后再补一次，总共 2 次尝试），补不上也**不拦启动**（功能不受影响），
-   * 只在顶部提示条上说一句。已实测：一次失败会被第二次补回来；
-   * 两次都失败时页面照常启动、地图和界面功能都在，只是没样式。
-   * **file:// 双击打开属于第一层判断读不到的情况，会被第二层（计算样式）正确判成"好的"，
-   *  所以不会误报、也不会白白重挂一遍。** */
   var styleBroken = false;
   function ensureStylesheet() {
     if (cssReady()) return Promise.resolve(true);

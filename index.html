@@ -2,29 +2,57 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拂晓 活动地图规划器</title>
 <link rel="stylesheet" href="app/style.css">
 </head>
 <body>
 <div id="fx-app">
 
-  <header>
-    <h1>拂晓 活动地图规划器</h1>
-    <select id="fx-map-select" class="fx-in"></select>
+  <header class="fx-topbar">
+    <div class="fx-brand">
+      <span class="fx-brand-emblem" aria-hidden="true">
+        <svg viewBox="0 0 28 28" width="22" height="22">
+          <polygon points="14,2 25,8.5 25,19.5 14,26 3,19.5 3,8.5" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M14 5 L17 12.5 L24 14 L17 15.5 L14 23 L11 15.5 L4 14 L11 12.5 Z" fill="currentColor"/>
+        </svg>
+      </span>
+      <div class="fx-brand-titles">
+        <h1>拂晓 活动地图规划器</h1>
+        <span class="fx-brand-sub">VELVET CODE // TACTICAL SEA CHART</span>
+      </div>
+    </div>
+
+    <div class="fx-ctrl-group fx-map-picker-wrap">
+      <span class="fx-ctrl-tag">作战海域</span>
+      <select id="fx-map-select" class="fx-in fx-map-select"></select>
+    </div>
+
     <!-- 地图版本模式：限时活动有活动代币商店 + 金船掉落UP，档案（常驻）两者都没有。
          地图数据一律按「限时活动」版本记录，切到档案时把这两项忽略掉即可，详见 README。 -->
-    <div class="fx-tabs">
-      <button class="fx-tab on" id="fx-runmode-event">限时活动</button>
-      <button class="fx-tab" id="fx-runmode-archive">档案</button>
+    <div class="fx-ctrl-group">
+      <span class="fx-ctrl-tag">海域形态</span>
+      <div class="fx-tabs fx-pill-tabs fx-mode-run">
+        <button class="fx-tab on" id="fx-runmode-event">限时活动</button>
+        <button class="fx-tab" id="fx-runmode-archive">档案</button>
+      </div>
     </div>
-    <div class="fx-tabs">
-      <button class="fx-tab on" id="fx-mode-1x">一倍油耗</button>
-      <button class="fx-tab" id="fx-mode-3x">三倍油耗</button>
+
+    <div class="fx-ctrl-group">
+      <span class="fx-ctrl-tag">出击倍率</span>
+      <div class="fx-tabs fx-pill-tabs fx-mode-oil">
+        <button class="fx-tab on" id="fx-mode-1x">一倍油耗</button>
+        <button class="fx-tab" id="fx-mode-3x">三倍油耗</button>
+      </div>
     </div>
+
     <div class="spacer"></div>
-    <button class="fx-btn" id="fx-undo">撤回一步</button>
-    <button class="fx-btn" id="fx-reset">清空路线</button>
-    <span class="fx-muted" id="fx-storage"></span>
+
+    <div class="fx-top-actions">
+      <button class="fx-btn fx-btn-tactical" id="fx-undo" title="退回上一个节点">↶ 撤回一步</button>
+      <button class="fx-btn fx-btn-tactical fx-btn-reset" id="fx-reset" title="回到起点重新规划">清空路线</button>
+    </div>
+    <span class="fx-muted fx-storage-warn" id="fx-storage"></span>
   </header>
 
   <!-- 未绑定 local/ 目录时的顶端横幅（Chrome/Edge 才支持目录绑定，不支持时整条不出现）。
@@ -35,44 +63,81 @@
   <div class="content">
     <div class="map-wrap">
       <div class="fx-notice" id="fx-notice"></div>
-      <div id="fx-map" style="flex:1 1 auto; min-height:0;"></div>
+
+      <!-- 海图左上角战术铭牌（仿游戏内难度铭牌 + 等级需求 Lv.XX） -->
+      <div class="fx-map-hud" id="fx-map-hud"></div>
+
+      <!-- 节点战术情报悬浮卡（仿游戏内点击节点的分支/掉落情报面板，悬停即显，不挡点击） -->
+      <div class="fx-node-card" id="fx-node-card" style="display:none"></div>
+
+      <div id="fx-map" class="fx-map-stage"></div>
+
+      <!-- 海图图例（右下角半透明条，不挡节点点击） -->
+      <div class="fx-map-legend" aria-hidden="true">
+        <span class="fx-leg-item"><i class="fx-leg-dot is-battle"></i>战斗点</span>
+        <span class="fx-leg-item"><i class="fx-leg-dot is-boss"></i>BOSS</span>
+        <span class="fx-leg-item"><i class="fx-leg-dot is-fuel"></i>燃料补给</span>
+        <span class="fx-leg-item"><i class="fx-leg-dot is-ammo"></i>弹药扣减</span>
+        <span class="fx-leg-item"><i class="fx-leg-dot is-heal"></i>维修回血</span>
+        <span class="fx-leg-item"><i class="fx-leg-dot is-reach"></i>可前往</span>
+      </div>
+
       <!-- 本地图的两条路线历史（手动 / 自动各一条，各只留最新）。点「历史管理」时会被管理面板盖上 -->
       <div class="fx-hist-box" id="fx-history-box"></div>
     </div>
 
-    <div class="side">
-      <div class="fx-tabs">
-        <button class="fx-tab on" id="fx-tab-fleet">编队</button>
-        <button class="fx-tab" id="fx-tab-lib">舰灵库</button>
+    <aside class="side">
+      <div class="fx-side-panel">
+        <div class="fx-tabs fx-plate-tabs">
+          <button class="fx-tab on" id="fx-tab-fleet">编队配置</button>
+          <button class="fx-tab" id="fx-tab-lib">船坞舰灵库</button>
+        </div>
+        <div id="fx-lib" class="fx-lib-host"></div>
       </div>
-      <div id="fx-lib"></div>
 
-      <h2>路线汇总</h2>
-      <div id="fx-summary"></div>
+      <div class="fx-side-panel">
+        <h2 class="fx-panel-heading">
+          <span class="fx-heading-cn">作战路线汇总</span>
+          <span class="fx-heading-en">SORTIE BRIEFING</span>
+        </h2>
+        <div id="fx-summary"></div>
+      </div>
 
-      <h2>数据文件</h2>
-      <div class="fx-muted">改动会自动存到浏览器草稿；要让改动落成文件，导出后覆盖 data/ 下的同名文件。</div>
-      <div class="fx-row">
-        <button class="fx-btn" id="fx-export-ships">导出 ships.js</button>
-        <button class="fx-btn" id="fx-export-fleets">导出 fleets.js</button>
+      <div class="fx-side-panel fx-data-panel">
+        <h2 class="fx-panel-heading">
+          <span class="fx-heading-cn">数据同步与备份</span>
+          <span class="fx-heading-en">DATA ARCHIVE</span>
+        </h2>
+        <div class="fx-muted">改动自动暂存至浏览器草稿；需持久化保存时，导出覆盖 <code>data/</code> 或 <code>local/</code> 同名文件。</div>
+        <div class="fx-row fx-data-actions">
+          <button class="fx-btn" id="fx-export-ships">导出 ships.js</button>
+          <button class="fx-btn" id="fx-export-fleets">导出 fleets.js</button>
+          <label class="fx-btn fx-file-btn" for="fx-import">
+            <span>导入 ships.js</span>
+            <input type="file" id="fx-import" accept=".js" class="fx-file-hidden">
+          </label>
+        </div>
       </div>
-      <div class="fx-row">
-        <label class="fx-label" for="fx-import">导入 ships.js</label>
-        <input type="file" id="fx-import" accept=".js" class="fx-in">
-      </div>
-    </div>
+    </aside>
   </div>
 
-  <div class="bottom">
-    <div class="fx-tabs" style="margin-bottom:6px">
-      <button class="fx-tab on" id="fx-btab-routes">路线对比</button>
-      <button class="fx-tab" id="fx-btab-coverage">覆盖规划</button>
-      <button class="fx-tab" id="fx-btab-history">历史管理</button>
+  <section class="bottom">
+    <div class="fx-deck-bar">
+      <div class="fx-tabs fx-deck-tabs">
+        <button class="fx-tab on" id="fx-btab-routes">全路线对比</button>
+        <button class="fx-tab" id="fx-btab-coverage">委托覆盖规划</button>
+        <button class="fx-tab" id="fx-btab-history">路线历史管理</button>
+      </div>
+      <div class="fx-deck-right">
+        <button class="fx-btn fx-deck-toggle" id="fx-bottom-toggle" title="折叠或展开底部战术面板">收起底栏 ▾</button>
+      </div>
     </div>
-    <div id="fx-routes"></div>
-    <div id="fx-coverage" style="display:none"></div>
-    <div id="fx-history" style="display:none"></div>
-  </div>
+    <div class="fx-deck-body">
+      <div id="fx-routes"></div>
+      <div id="fx-coverage" style="display:none"></div>
+      <div id="fx-history" style="display:none"></div>
+    </div>
+  </section>
 
 </div>
 
